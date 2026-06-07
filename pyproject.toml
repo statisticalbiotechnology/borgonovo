@@ -12,8 +12,8 @@ license = { text = "Apache-2.0" }
 dependencies = [
     # borgonovo is a *consumer* of casanovo: it imports casanovo's model,
     # runner, config and CLI helpers and adds the assembly/redecode logic
-    # externally. Pin to the casanovo you decode with (developed against
-    # casanovo 4.x with the casanovo_v5_0_0 weights).
+    # externally. Model-agnostic — any casanovo de novo checkpoint works;
+    # pin a casanovo version here if you need reproducibility.
     "casanovo",
     "numpy",
     "rich-click",

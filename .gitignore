@@ -5,10 +5,20 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .coverage
 htmlcov/
+# data / run artifacts
 *.npz
 *.mztab
+*.fasta
 *.log
-.DS_Store
+results/
+work/
+# envs / editors / OS
 .venv/
+venv/
+.idea/
+.vscode/
+.DS_Store

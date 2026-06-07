@@ -47,6 +47,7 @@ pip install -e .[dev]   # + pytest/black/flake8
 | `borgonovo/decode.py` | `decode_profiles` / `decode_with_priors` — free functions over a casanovo `Spec2Pep` model. |
 | `borgonovo/runner.py` | `BorgonovoRunner(casanovo ModelRunner)` — `profile` / `assemble` / `redecode` stages. |
 | `borgonovo/cli.py` | `borgonovo` CLI (reuses casanovo's shared options + model setup). |
+| `borgonovo/backends.py` | backend registry + resolver (`--backend` name or `module:Class`). |
 | `pipeline/main.nf` | Nextflow comparison harness (baseline casanovo vs borgonovo redecode/bestpath). |
 
 `mass_block_accuracy(contig, references)` returns `(aa_identity,
@@ -54,10 +55,55 @@ mass_accuracy)` via a banded fitting alignment that credits isobaric
 blocks (Q≡GA, GG≡N) and absorbs local indels — the fair way to score
 de-novo MS contigs.
 
+## Backends (use a model other than casanovo)
+
+The assembly (stage 2) is model-agnostic; the model-touching stages
+(`profile`, `redecode`) are driven by a pluggable **backend runner**.
+casanovo is the default; select another with `--backend`, given either a
+registered name or a `package.module:Class` import path:
+
+```bash
+borgonovo profile  spectra.mzML --backend mypkg.runner:PairwiseRunner
+borgonovo redecode spectra.mzML --consensus c.npz \
+    --backend mypkg.runner:PairwiseRunner
+```
+
+A backend runner is a context manager implementing:
+
+```python
+class PairwiseRunner:
+    @classmethod
+    def from_cli(cls, *, model=None, config=None,
+                 output_dir=None, output_root=None) -> "PairwiseRunner":
+        ...  # load YOUR model+config; return a ready runner
+
+    def __enter__(self): return self
+    def __exit__(self, *exc): ...
+
+    def profile(self, peak_path, profile_path: str) -> None:
+        ...  # greedy-decode; write the borgonovo profile .npz
+
+    def redecode(self, peak_path, consensus_path: str,
+                 results_path: str, alpha: float) -> None:
+        ...  # re-decode biased by the consensus; write an mzTab
+```
+
+If your model exposes casanovo-style `encoder`/`decoder`/`softmax`, you
+can reuse `borgonovo.decode.{decode_profiles, decode_with_priors}` and
+the prior/placement plumbing directly; otherwise implement the two stages
+against your own stack. The profile `.npz` schema and the prior-building
+recipe are documented in `borgonovo/backends.py`. Register a short alias
+with `borgonovo.backends.register_backend("pairwise", "mypkg.runner:PairwiseRunner")`.
+
 ## Compatibility
 
-Developed against casanovo 4.x with the `casanovo_v5_0_0` weights. The
-decode functions use only public `Spec2Pep` attributes (`encoder`,
-`decoder`, `softmax`, `tokenizer`, `token_masses`, `stop_token`,
-`max_peptide_len`); the CLI reuses `casanovo.casanovo.{setup_model,
-_setup_output,_SharedParams,_SharedFileIOParams}`.
+borgonovo is model-agnostic about the casanovo checkpoint — any casanovo
+de novo model works (no specific weights are required or assumed). The
+default backend's decode functions use only public `Spec2Pep` attributes
+(`encoder`, `decoder`, `softmax`, `tokenizer`, `token_masses`,
+`stop_token`, `max_peptide_len`); the CLI reuses
+`casanovo.casanovo.{setup_model,_setup_output,_SharedParams,_SharedFileIOParams}`.
+
+## License
+
+Apache-2.0 (see `LICENSE`).

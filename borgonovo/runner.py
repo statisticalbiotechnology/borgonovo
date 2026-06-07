@@ -29,7 +29,33 @@ logger = logging.getLogger("borgonovo")
 
 
 class BorgonovoRunner(ModelRunner):
-    """A casanovo ``ModelRunner`` extended with borgonovo's stages."""
+    """A casanovo ``ModelRunner`` extended with borgonovo's stages.
+
+    This is the default borgonovo *backend* (see
+    :mod:`borgonovo.backends`). An alternative de novo model can be driven
+    instead by providing a runner that implements the same contract
+    (``from_cli`` + ``profile`` + ``redecode``, usable as a context
+    manager) and selecting it with ``--backend``.
+    """
+
+    @classmethod
+    def from_cli(
+        cls,
+        *,
+        model: Optional[str] = None,
+        config: Optional[str] = None,
+        output_dir=None,
+        output_root: Optional[str] = None,
+    ) -> "BorgonovoRunner":
+        """Backend entry point: resolve/download the casanovo model and
+        load the config, returning a ready runner. ``model``/``config``
+        are the raw ``--model``/``--config`` CLI values."""
+        from casanovo.casanovo import setup_model
+
+        cfg, model_path = setup_model(
+            model, config, output_dir, output_root, False
+        )
+        return cls(cfg, model_path, output_dir, output_root, False)
 
     def _device(self) -> torch.device:
         if self.config.accelerator == "cpu" or not torch.cuda.is_available():

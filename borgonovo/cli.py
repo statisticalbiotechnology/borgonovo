@@ -17,13 +17,19 @@ from casanovo.casanovo import (
     _SharedFileIOParams,
     _SharedParams,
     _setup_output,
-    setup_model,
 )
 
 from . import __version__
+from .backends import resolve_backend
 from .runner import BorgonovoRunner
 
 logger = logging.getLogger("borgonovo")
+
+_BACKEND_HELP = (
+    "De novo backend driving profile/redecode: a registered name "
+    "('casanovo') or a 'package.module:Class' runner path "
+    "(e.g. your pairwise-attention model). See borgonovo.backends."
+)
 
 
 def _prep(
@@ -62,6 +68,9 @@ def main() -> None:
     nargs=-1,
     type=click.Path(exists=True, dir_okay=True),
 )
+@click.option(
+    "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
+)
 def profile(
     peak_path: Tuple[str],
     model: Optional[str],
@@ -70,6 +79,7 @@ def profile(
     output_root: Optional[str],
     verbosity: str,
     force_overwrite: bool,
+    backend: str,
 ) -> None:
     """First-pass greedy profiling for mass-ladder assembly.
 
@@ -83,17 +93,14 @@ def profile(
     start_time = time.time()
     utils.log_system_info()
     utils.check_dir_file_exists(output_path, f"{output_root_name}.npz")
-    config, model = setup_model(
-        model, config, output_path, output_root_name, False
-    )
-    with BorgonovoRunner(
-        config,
-        model,
-        output_path,
-        output_root_name if output_root is not None else None,
-        False,
+    runner_cls = resolve_backend(backend)
+    with runner_cls.from_cli(
+        model=model,
+        config=config,
+        output_dir=output_path,
+        output_root=output_root_name,
     ) as runner:
-        logger.info("Profiling peptides from:")
+        logger.info("Profiling peptides (backend=%s) from:", backend)
         for peak_file in peak_path:
             logger.info("  %s", peak_file)
         profile_path = output_path / f"{output_root_name}.npz"
@@ -206,6 +213,9 @@ def assemble(
     show_default=True,
     help="Prior blend weight; 0=pure model, 1=pure consensus column.",
 )
+@click.option(
+    "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
+)
 def redecode(
     peak_path: Tuple[str],
     consensus_path: str,
@@ -216,6 +226,7 @@ def redecode(
     output_root: Optional[str],
     verbosity: str,
     force_overwrite: bool,
+    backend: str,
 ) -> None:
     """Second-pass biased decoding using a consensus assembly as prior.
 
@@ -229,17 +240,16 @@ def redecode(
     start_time = time.time()
     utils.log_system_info()
     utils.check_dir_file_exists(output_path, f"{output_root_name}.mztab")
-    config, model = setup_model(
-        model, config, output_path, output_root_name, False
-    )
-    with BorgonovoRunner(
-        config,
-        model,
-        output_path,
-        output_root_name if output_root is not None else None,
-        False,
+    runner_cls = resolve_backend(backend)
+    with runner_cls.from_cli(
+        model=model,
+        config=config,
+        output_dir=output_path,
+        output_root=output_root_name,
     ) as runner:
-        logger.info("Re-decoding (alpha=%.2f) from:", alpha)
+        logger.info(
+            "Re-decoding (backend=%s, alpha=%.2f) from:", backend, alpha
+        )
         for peak_file in peak_path:
             logger.info("  %s", peak_file)
         logger.info("  consensus: %s", consensus_path)
