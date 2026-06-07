@@ -1,0 +1,295 @@
+"""``BorgonovoRunner`` — casanovo's ``ModelRunner`` plus the three
+borgonovo stages.
+
+It subclasses the stock casanovo runner purely to reuse its model
+download/caching, tokenizer/model/trainer/data-module setup and mzTab
+writer; the novel logic lives in :mod:`borgonovo.decode` and
+:mod:`borgonovo.assembly`. casanovo itself is not modified.
+"""
+
+import logging
+from typing import Iterable, Optional
+
+import numpy as np
+import torch
+
+from casanovo.data import ms_io, psm
+from casanovo.denovo.model_runner import ModelRunner
+
+from .assembly import (
+    assembly_sequences,
+    build_assembly,
+    load_assembly,
+    load_profiles,
+    save_assembly,
+)
+from .decode import decode_profiles, decode_with_priors
+
+logger = logging.getLogger("borgonovo")
+
+
+class BorgonovoRunner(ModelRunner):
+    """A casanovo ``ModelRunner`` extended with borgonovo's stages."""
+
+    def _device(self) -> torch.device:
+        if self.config.accelerator == "cpu" or not torch.cuda.is_available():
+            return torch.device("cpu")
+        return torch.device("cuda")
+
+    # -- stage 1: first-pass profiling --------------------------------------
+
+    def profile(self, peak_path: Iterable[str], profile_path: str) -> None:
+        """Greedy-profile every spectrum and serialise the per-position
+        token-probability profiles (+ precursor/vocab metadata) to a
+        single ``.npz`` — the input to reference-free assembly."""
+        self.initialize_trainer(train=False)
+        self.initialize_tokenizer()
+        self.initialize_model(train=False)
+
+        test_paths = self._get_input_paths(peak_path, False, "test")
+        self.initialize_data_module(test_paths=test_paths)
+        self.loaders.setup(stage="test", annotated=False)
+
+        device = self._device()
+        model = self.model.to(device)
+        model.eval()
+
+        profiles, lengths = [], []
+        peak_files, scan_ids = [], []
+        precursor_mz, precursor_charge, precursor_mass = [], [], []
+
+        with torch.no_grad():
+            for batch in self.loaders.predict_dataloader():
+                mzs, ints, precursors, _ = model._process_batch(batch)
+                batch_profiles = decode_profiles(
+                    model,
+                    mzs.to(device),
+                    ints.to(device),
+                    precursors.to(device),
+                )
+                pre = precursors.cpu().numpy()
+                files = list(batch["peak_file"])
+                scans = list(batch["scan_id"])
+                for i, prof in enumerate(batch_profiles):
+                    profiles.append(prof.astype(np.float32))
+                    lengths.append(prof.shape[0])
+                    peak_files.append(str(files[i]))
+                    scan = scans[i]
+                    scan_ids.append(
+                        str(scan.item() if torch.is_tensor(scan) else scan)
+                    )
+                    precursor_mass.append(float(pre[i, 0]))
+                    precursor_charge.append(int(pre[i, 1]))
+                    precursor_mz.append(float(pre[i, 2]))
+
+        vocab_tokens = [""] * model.vocab_size
+        for tok, idx in model.tokenizer.index.items():
+            if 0 <= idx < model.vocab_size:
+                vocab_tokens[idx] = tok
+
+        profiles_concat = (
+            np.concatenate(profiles, axis=0)
+            if profiles
+            else np.zeros((0, model.vocab_size), dtype=np.float32)
+        )
+
+        np.savez_compressed(
+            profile_path,
+            profiles_concat=profiles_concat,
+            lengths=np.asarray(lengths, dtype=np.int32),
+            peak_file=np.asarray(peak_files),
+            scan_id=np.asarray(scan_ids),
+            precursor_mz=np.asarray(precursor_mz, dtype=np.float64),
+            precursor_charge=np.asarray(precursor_charge, dtype=np.int32),
+            precursor_mass=np.asarray(precursor_mass, dtype=np.float64),
+            token_masses=model.token_masses.cpu().numpy(),
+            vocab_tokens=np.asarray(vocab_tokens),
+            stop_int=np.int32(model.stop_token),
+            decoding_order=("C_to_N" if model.tokenizer.reverse else "N_to_C"),
+        )
+        logger.info(
+            "Wrote %d spectrum profiles to %s", len(lengths), profile_path
+        )
+
+    # -- stage 2: reference-free template-bootstrap assembly ----------------
+
+    @staticmethod
+    def assemble(
+        profile_paths: Iterable[str],
+        consensus_path: str,
+        fasta_path: Optional[str] = None,
+        closure_ppm: Optional[float] = 50.0,
+        gapped: bool = False,
+        prune_frac: float = 0.0,
+    ) -> None:
+        """Build consensus templates from first-pass profiles and serialise
+        the assembly. Optionally write the per-template consensus contigs
+        to a FASTA. Pure data stage — no model required (call without an
+        instance: ``BorgonovoRunner.assemble(...)``)."""
+        paths = list(profile_paths)
+        reads, meta = load_profiles(paths)
+        logger.info(
+            "Assembling %d reads from %d profile file(s)",
+            len(reads),
+            len(paths),
+        )
+        assembly = build_assembly(
+            reads,
+            meta,
+            closure_ppm=closure_ppm if (closure_ppm or 0) > 0 else None,
+            gapped=gapped,
+        )
+        save_assembly(assembly, consensus_path)
+        logger.info(
+            "Wrote consensus assembly (%d templates) to %s",
+            assembly.n_templates,
+            consensus_path,
+        )
+        if fasta_path is not None:
+            seqs = assembly_sequences(assembly, min_depth_frac=prune_frac)
+            with open(fasta_path, "w") as fh:
+                for k, (seq, conf) in enumerate(seqs):
+                    mean_conf = float(np.mean(conf)) if conf.size else 0.0
+                    fh.write(
+                        f">consensus_{k} len={len(seq)} "
+                        f"mean_conf={mean_conf:.4f}\n"
+                    )
+                    for j in range(0, len(seq), 60):
+                        fh.write(seq[j : j + 60] + "\n")
+            logger.info(
+                "Wrote %d consensus contig(s) to %s", len(seqs), fasta_path
+            )
+
+    # -- stage 3: second-pass prior-biased re-decoding ----------------------
+
+    def redecode(
+        self,
+        peak_path: Iterable[str],
+        consensus_path: str,
+        results_path: str,
+        alpha: float = 0.5,
+    ) -> None:
+        """Re-decode each spectrum with a per-step prior drawn from its
+        recorded template placement, blended into the model softmax
+        (``alpha``). Emits a casanovo-style mzTab."""
+        self.writer = ms_io.MztabWriter(results_path)
+        self.writer.set_metadata(
+            self.config,
+            model=str(self.model_filename),
+            config_filename=self.config.file,
+        )
+
+        self.initialize_trainer(train=False)
+        self.initialize_tokenizer()
+        self.initialize_model(train=False)
+
+        test_paths = self._get_input_paths(peak_path, False, "test")
+        self.writer.set_ms_run(test_paths)
+        self.initialize_data_module(test_paths=test_paths)
+        self.loaders.setup(stage="test", annotated=False)
+
+        assembly = load_assembly(consensus_path)
+        # Decoder may be C→N; templates/placements are N→C, so a reverse
+        # decoder's step ``s`` maps to template column ``c1 - s`` (anchored
+        # at the read's C-terminus, fixed regardless of re-decoded length),
+        # a forward decoder's to ``c0 + s``.
+        reverse_decoder = self.model.tokenizer.reverse
+        n_total = n_placed = 0
+
+        device = self._device()
+        model = self.model.to(device)
+        model.eval()
+
+        with torch.no_grad():
+            for batch in self.loaders.predict_dataloader():
+                mzs, ints, precursors, _ = model._process_batch(batch)
+                files = list(batch["peak_file"])
+                scans = list(batch["scan_id"])
+                priors = []
+                for i in range(mzs.shape[0]):
+                    n_total += 1
+                    scan = scans[i]
+                    src = "%s::%s" % (
+                        str(files[i]),
+                        str(scan.item() if torch.is_tensor(scan) else scan),
+                    )
+                    pl = assembly.placements.get(src)
+                    if pl is None:
+                        priors.append(None)
+                        continue
+                    tid, c0, c1 = pl
+                    n_placed += 1
+                    if reverse_decoder:
+                        priors.append(
+                            lambda step, tid=tid, c1=c1: (
+                                assembly.column_prior(tid, c1 - step)
+                            )
+                        )
+                    else:
+                        priors.append(
+                            lambda step, tid=tid, c0=c0: (
+                                assembly.column_prior(tid, c0 + step)
+                            )
+                        )
+
+                results = decode_with_priors(
+                    model,
+                    mzs.to(device),
+                    ints.to(device),
+                    precursors.to(device),
+                    priors,
+                    alpha=alpha,
+                )
+
+                charges = list(batch["precursor_charge"])
+                mzs_pre = list(batch["precursor_mz"])
+                for i, (tok_ids, step_probs) in enumerate(results):
+                    if not tok_ids:
+                        continue
+                    seq = "".join(
+                        self.model.tokenizer.detokenize(
+                            torch.tensor([tok_ids]), join=False
+                        )[0]
+                    )
+                    aa_scores = step_probs.astype(np.float32)
+                    if reverse_decoder:
+                        aa_scores = aa_scores[::-1]
+                    pep_score = (
+                        float(np.mean(aa_scores)) if aa_scores.size else 0.0
+                    )
+                    scan = scans[i]
+                    spec_match = psm.PepSpecMatch(
+                        sequence=seq,
+                        spectrum_id=(
+                            str(files[i]),
+                            str(
+                                scan.item() if torch.is_tensor(scan) else scan
+                            ),
+                        ),
+                        peptide_score=pep_score,
+                        charge=int(charges[i]),
+                        calc_mz=float("nan"),
+                        exp_mz=float(
+                            mzs_pre[i].item()
+                            if torch.is_tensor(mzs_pre[i])
+                            else mzs_pre[i]
+                        ),
+                        aa_scores=aa_scores.tolist(),
+                    )
+                    try:
+                        if not spec_match.aa_sequence:
+                            continue
+                        _ = spec_match.modifications
+                    except Exception:
+                        continue
+                    self.writer.psms.append(spec_match)
+
+        logger.info(
+            "Re-decode priors: %d/%d spectra matched a consensus placement",
+            n_placed,
+            n_total,
+        )
+        self.writer.save()
+        logger.info(
+            "Wrote re-decoded mzTab (alpha=%.2f) to %s", alpha, results_path
+        )

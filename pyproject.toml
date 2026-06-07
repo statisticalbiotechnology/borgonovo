@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "borgonovo"
+version = "0.1.0"
+description = "Reference-free antibody sequence assembly on top of Casanovo de novo peptide sequencing."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "Apache-2.0" }
+dependencies = [
+    # borgonovo is a *consumer* of casanovo: it imports casanovo's model,
+    # runner, config and CLI helpers and adds the assembly/redecode logic
+    # externally. Pin to the casanovo you decode with (developed against
+    # casanovo 4.x with the casanovo_v5_0_0 weights).
+    "casanovo",
+    "numpy",
+    "rich-click",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "black", "flake8"]
+
+[project.scripts]
+borgonovo = "borgonovo.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["borgonovo*"]
+
+[tool.black]
+line-length = 79
+target-version = ["py38"]

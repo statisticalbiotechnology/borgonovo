@@ -1,0 +1,256 @@
+"""borgonovo command-line interface: ``profile`` / ``assemble`` /
+``redecode``.
+
+Reuses casanovo's shared CLI option groups, model download/setup and
+output/logging helpers (it is a consumer of casanovo, not a fork), and
+dispatches to :class:`borgonovo.runner.BorgonovoRunner`.
+"""
+
+import logging
+import time
+from typing import Optional, Tuple
+
+import rich_click as click
+
+from casanovo import utils
+from casanovo.casanovo import (
+    _SharedFileIOParams,
+    _SharedParams,
+    _setup_output,
+    setup_model,
+)
+
+from . import __version__
+from .runner import BorgonovoRunner
+
+logger = logging.getLogger("borgonovo")
+
+
+def _prep(
+    output_dir: Optional[str],
+    output_root: Optional[str],
+    force_overwrite: bool,
+    verbosity: str,
+) -> Tuple["object", str]:
+    """casanovo output/logging setup, then mirror its log handlers onto
+    the ``borgonovo`` logger so our messages are shown too."""
+    out_path, out_root = _setup_output(
+        output_dir, output_root, force_overwrite, verbosity
+    )
+    cas = logging.getLogger("casanovo")
+    bl = logging.getLogger("borgonovo")
+    bl.handlers = cas.handlers
+    bl.setLevel(cas.level)
+    return out_path, out_root
+
+
+@click.group(context_settings=dict(help_option_names=["-h", "--help"]))
+@click.version_option(version=__version__, prog_name="borgonovo")
+def main() -> None:
+    """borgonovo — reference-free antibody assembly on top of casanovo.
+
+    Aggregates casanovo's first-pass reads across redundant HTA-protease
+    peptides into consensus templates, then re-decodes individual spectra
+    biased by that consensus.
+    """
+
+
+@main.command(cls=_SharedParams)
+@click.argument(
+    "peak_path",
+    required=True,
+    nargs=-1,
+    type=click.Path(exists=True, dir_okay=True),
+)
+def profile(
+    peak_path: Tuple[str],
+    model: Optional[str],
+    config: Optional[str],
+    output_dir: Optional[str],
+    output_root: Optional[str],
+    verbosity: str,
+    force_overwrite: bool,
+) -> None:
+    """First-pass greedy profiling for mass-ladder assembly.
+
+    PEAK_PATH must be one or more mzML, mzXML, or MGF files. Emits an
+    .npz of per-spectrum token-probability profiles plus precursor and
+    vocabulary metadata — the input to reference-free assembly.
+    """
+    output_path, output_root_name = _prep(
+        output_dir, output_root, force_overwrite, verbosity
+    )
+    start_time = time.time()
+    utils.log_system_info()
+    utils.check_dir_file_exists(output_path, f"{output_root_name}.npz")
+    config, model = setup_model(
+        model, config, output_path, output_root_name, False
+    )
+    with BorgonovoRunner(
+        config,
+        model,
+        output_path,
+        output_root_name if output_root is not None else None,
+        False,
+    ) as runner:
+        logger.info("Profiling peptides from:")
+        for peak_file in peak_path:
+            logger.info("  %s", peak_file)
+        profile_path = output_path / f"{output_root_name}.npz"
+        runner.profile(peak_path, str(profile_path))
+        logger.info("Profiling done in %.1f s", time.time() - start_time)
+
+
+@main.command(cls=_SharedFileIOParams)
+@click.argument(
+    "profile_path",
+    required=True,
+    nargs=-1,
+    type=click.Path(exists=True, dir_okay=False),
+)
+@click.option(
+    "--closure-ppm",
+    default=50.0,
+    type=float,
+    show_default=True,
+    help=(
+        "Mass-closure ppm for selecting the clean scaffold reads (all "
+        "reads are recruited afterwards). 0 seeds from all reads."
+    ),
+)
+@click.option(
+    "--prune-frac",
+    default=0.0,
+    type=float,
+    show_default=True,
+    help=(
+        "Drop consensus columns below this fraction of a template's "
+        "median depth before writing the contigs FASTA (~0.4 removes "
+        "low-depth misframed tails). 0 disables."
+    ),
+)
+@click.option(
+    "--gapped/--no-gapped",
+    default=False,
+    show_default=True,
+    help=(
+        "Banded gapped recruit alignment (absorbs indels/isobaric length "
+        "slips). Small accuracy gain at a large compute cost; off by "
+        "default."
+    ),
+)
+def assemble(
+    profile_path: Tuple[str],
+    output_dir: Optional[str],
+    output_root: Optional[str],
+    verbosity: str,
+    force_overwrite: bool,
+    closure_ppm: float,
+    prune_frac: float,
+    gapped: bool,
+) -> None:
+    """Template-bootstrap assembly over first-pass profiles.
+
+    PROFILE_PATH is one or more ``.npz`` files produced by
+    ``borgonovo profile``. Writes ``<output_root>.consensus.npz`` (the
+    consensus templates + per-spectrum placements) and
+    ``<output_root>.bestpath.fasta`` (the per-template consensus contigs).
+    """
+    output_path, output_root_name = _prep(
+        output_dir, output_root, force_overwrite, verbosity
+    )
+    start_time = time.time()
+    utils.log_system_info()
+    consensus_path = output_path / f"{output_root_name}.consensus.npz"
+    bestpath_path = output_path / f"{output_root_name}.bestpath.fasta"
+    utils.check_dir_file_exists(
+        output_path, f"{output_root_name}.consensus.npz"
+    )
+    utils.check_dir_file_exists(
+        output_path, f"{output_root_name}.bestpath.fasta"
+    )
+
+    logger.info("Assembling from:")
+    for p in profile_path:
+        logger.info("  %s", p)
+
+    BorgonovoRunner.assemble(
+        profile_path,
+        str(consensus_path),
+        fasta_path=str(bestpath_path),
+        closure_ppm=closure_ppm if closure_ppm > 0 else None,
+        gapped=gapped,
+        prune_frac=prune_frac,
+    )
+    logger.info("Assembly done in %.1f s", time.time() - start_time)
+
+
+@main.command(cls=_SharedParams)
+@click.argument(
+    "peak_path",
+    required=True,
+    nargs=-1,
+    type=click.Path(exists=True, dir_okay=True),
+)
+@click.option(
+    "--consensus",
+    "consensus_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help=".npz consensus assembly from `borgonovo assemble`.",
+)
+@click.option(
+    "--alpha",
+    default=0.5,
+    type=float,
+    show_default=True,
+    help="Prior blend weight; 0=pure model, 1=pure consensus column.",
+)
+def redecode(
+    peak_path: Tuple[str],
+    consensus_path: str,
+    alpha: float,
+    model: Optional[str],
+    config: Optional[str],
+    output_dir: Optional[str],
+    output_root: Optional[str],
+    verbosity: str,
+    force_overwrite: bool,
+) -> None:
+    """Second-pass biased decoding using a consensus assembly as prior.
+
+    Re-runs the model on PEAK_PATH but, for each spectrum matched to a
+    template placement, blends the softmax with the consensus column
+    distribution at the placed position. Emits a casanovo-style mzTab.
+    """
+    output_path, output_root_name = _prep(
+        output_dir, output_root, force_overwrite, verbosity
+    )
+    start_time = time.time()
+    utils.log_system_info()
+    utils.check_dir_file_exists(output_path, f"{output_root_name}.mztab")
+    config, model = setup_model(
+        model, config, output_path, output_root_name, False
+    )
+    with BorgonovoRunner(
+        config,
+        model,
+        output_path,
+        output_root_name if output_root is not None else None,
+        False,
+    ) as runner:
+        logger.info("Re-decoding (alpha=%.2f) from:", alpha)
+        for peak_file in peak_path:
+            logger.info("  %s", peak_file)
+        logger.info("  consensus: %s", consensus_path)
+        results_path = output_path / f"{output_root_name}.mztab"
+        runner.redecode(
+            peak_path, consensus_path, str(results_path), alpha=alpha
+        )
+        utils.log_annotate_report(
+            runner.writer.psms, start_time=start_time, end_time=time.time()
+        )
+
+
+if __name__ == "__main__":
+    main()
