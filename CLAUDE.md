@@ -86,6 +86,48 @@ driven by a pluggable **backend** (default casanovo).
   `load_assembly`, `best_align` (ungapped) / `gapped_align` (banded),
   `mass_block_accuracy(contig, references)` → `(aa_id, mass_acc)`.
 
+### Mass-aware accuracy: the local-reanchoring idea (design note)
+
+`mass_block_accuracy` (and its core `_banded_credit`) scores a contig
+against a reference *fairly* for de novo MS, where plain residue identity
+is misleading: (a) one indel misframes the whole tail under a fixed-length
+comparison, and (b) equal-mass tokenizations (Q≡GA, GG≡N, AG≡Q, I≡L) are
+physically indistinguishable from the spectrum, so calling one is not an
+error. The metric is a **banded fitting alignment** of contig→reference
+around the fixed-window anchor offset, with three moves:
+
+1. **diagonal match/substitution** — pair contig[i] with ref[j]
+   regardless of mass; credit 1 iff same residue, else 0. This is the key
+   trick: it **re-anchors the frame after a real substitution without a
+   gap**, so a single wrong residue no longer collapses the rest.
+2. **equal-mass block** — a block of ≤`Kmax` residues a side whose summed
+   masses match within tol is credited (captures isobaric runs like
+   Q↔GA).
+3. **band (±W)** bounds drift so the alignment cannot cherry-pick a
+   high-credit subsequence.
+
+Run with `Kmax=1` → exact AA identity; `Kmax>1` → mass accuracy; the
+difference is the **isobaric-ambiguity share**. On Herceptin: AA 0.92,
+mass 0.93, isobaric ~0.01 — i.e. the residual is real (correlated model)
+error, not tokenization, and the fixed-window 0.79/0.845 *under*-reports
+by ~0.08 purely from indel-misframing.
+
+**Two earlier formulations that FAILED (don't repeat them):**
+- *cumulative-milestone overlap from a single anchor* — compares absolute
+  cumulative masses; collapses after the first non-isobaric substitution
+  (everything downstream shifts off-register) → wildly under-reports
+  (~0.26). Fixed by pairing on alignment position, not absolute mass.
+- *fitting DP with free/under-penalized reference skips and no
+  substitution diagonal* — degenerates into a subsequence match → wildly
+  over-reports (~0.98). Fixed by the banding (caps skipping) + the
+  diagonal substitution step (no need to gap around errors).
+
+Full write-up: the `mass_block_accuracy` docstring in `assembly.py` and
+the "Mass-aware accuracy" subsection of `paper/borgonovo_jpr.tex`;
+prototype `/tmp/mass_acc.py` on aeserv22a. **Open**: a per-spectrum
+(not just per-contig) mass-aware score, and folding it into the pipeline
+accuracy tables as the primary metric.
+
 ### Adding a backend (e.g. a pairwise-attention model)
 
 Implement a context-manager runner with `from_cli(*, model, config,
