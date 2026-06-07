@@ -1,0 +1,179 @@
+# CLAUDE.md
+
+Guidance for Claude Code (claude.ai/code) working in the **borgonovo**
+repository.
+
+## Overview
+
+borgonovo is **reference-free antibody sequence assembly** layered on top
+of [Casanovo](https://github.com/Noble-Lab/casanovo) de novo peptide
+sequencing. It is a *consumer* of casanovo — it imports casanovo's model,
+runner, config and CLI helpers and adds all novel logic externally; it
+does **not** fork or modify casanovo. (borgonovo was extracted from an
+earlier casanovo fork; that fork is being retired.)
+
+Target: antibody sequencing from HCD spectra of broadly specific
+HTA-protease digests (Krakatoa, Vesuvius), which produce long, highly
+overlapping peptides with ~23 redundant reads per residue across the Fab.
+The redundant first-pass reads are aggregated into consensus templates
+that then inform/repair the decoding of individual spectra, especially in
+the hypervariable CDRs. No target reference sequence is used.
+
+## Method / pipeline
+
+1. **First-pass profiling** — `borgonovo profile <peaks>` → `.npz` of
+   per-spectrum softmax distributions (greedy decode of the backend
+   model emitting the full per-step distribution). Profiles are
+   path-dependent, variable length, and in the decoder's order (C→N for
+   casanovo's reverse tokenizer); `load_profiles` reorients to N→C.
+
+2. **Reference-free template-bootstrap assembly** —
+   `borgonovo assemble <profile.npz...>` → `.consensus.npz` (consensus
+   templates + per-spectrum placements) + `.bestpath.fasta` (per-template
+   consensus contigs). Substitution-tolerant **ungapped sequence**
+   alignment on base residues (mods stripped, I/L folded), **not** mass
+   coordinate. The earlier mass-coordinate DAG and every flat placement
+   primitive (sequence/mass overlap + union-find, incremental mass
+   anchoring) collapse on short ~40%-accurate reads (a wrong residue
+   shifts the cumulative-mass ladder; one spurious transitive overlap
+   tangles distant regions). The working insight (verified by a reference
+   oracle): aligning noisy reads to a *clean* template + per-column voting
+   recovers ~95% accuracy, so the template is bootstrapped:
+   - **scaffold**: grow consensus templates progressively from the
+     cleanest reads (mass-closure survivors, top-K by confidence),
+     k-mer-prefiltered;
+   - **recruit**: align ALL reads to the fixed clean scaffold and
+     confidence-vote into existing columns only (no end-extension, so
+     junk cannot balloon a template), iterating additively;
+   - each column's summed full-vocab softmax is both the consensus
+     (argmax) and a directly-blendable decoding prior (normalised).
+   Mass closure only *selects* the clean scaffold reads; it never
+   assembles.
+
+3. **Second-pass decoding** — two readouts:
+   - `assembly_sequences` → the per-template consensus contigs, emitted
+     as the `.bestpath.fasta` (no model needed).
+   - `borgonovo redecode <peaks> --consensus <consensus.npz>` → mzTab.
+     Each spectrum is matched to its recorded template placement (by
+     `peak_file::scan_id`); at decode step *s* the model softmax is
+     blended (`--alpha`, default 0.5) with the consensus **column**
+     distribution at the placed position (anchored at the read's
+     C-terminus for reverse decoders). Unplaced spectra decode normally.
+
+## Architecture
+
+borgonovo's assembly is model-agnostic; the model-touching stages are
+driven by a pluggable **backend** (default casanovo).
+
+| module | role |
+|---|---|
+| `borgonovo/assembly.py` | template-bootstrap assembler + `mass_block_accuracy` scorer. **Standalone, numpy-only**, no casanovo import (so its 15 tests run without casanovo). |
+| `borgonovo/decode.py` | `decode_profiles` / `decode_with_priors` — free functions over a casanovo `Spec2Pep` model (public attributes only). |
+| `borgonovo/runner.py` | `BorgonovoRunner(casanovo ModelRunner)` — `profile` / `assemble` (staticmethod, backend-free) / `redecode`; `from_cli` is the casanovo backend entry point. |
+| `borgonovo/backends.py` | backend registry + `resolve_backend` (`--backend` name or `module:Class`). |
+| `borgonovo/cli.py` | `borgonovo` CLI; reuses `casanovo.casanovo.{setup_model,_setup_output,_SharedParams,_SharedFileIOParams}`. |
+| `pipeline/main.nf` | Nextflow comparison harness (baseline casanovo vs borgonovo redecode/bestpath; reports fixed-window, gapped-AA, and mass accuracy). |
+
+### Key data structures (`assembly.py`)
+
+- `Read` — one spectrum's N→C profile (`profile` (L,vocab), `cum_mass`,
+  `precursor_mass`, `src`).
+- `Assembly` — `dist[t]` (L_t, V) summed-softmax per column, `depth[t]`,
+  `placements: src -> (template_id, c0, c1)`. `consensus(tid,
+  min_depth_frac)`, `column_prior(tid, col)`.
+- `build_assembly(reads, meta, closure_ppm=50, gapped=False, ...)`,
+  `assembly_sequences(assembly, min_depth_frac=0.0)`, `save_assembly` /
+  `load_assembly`, `best_align` (ungapped) / `gapped_align` (banded),
+  `mass_block_accuracy(contig, references)` → `(aa_id, mass_acc)`.
+
+### Adding a backend (e.g. a pairwise-attention model)
+
+Implement a context-manager runner with `from_cli(*, model, config,
+output_dir, output_root)`, `profile(peak_path, profile_path)`, and
+`redecode(peak_path, consensus_path, results_path, alpha)`; select it with
+`--backend package.module:Class` (or `register_backend(name, path)`). If
+your model exposes casanovo-style `encoder`/`decoder`/`softmax`, reuse
+`borgonovo.decode`. The profile `.npz` schema and prior recipe are
+documented in `borgonovo/backends.py`. Stage 2 (`assemble`) needs no
+backend.
+
+## Commands
+
+```bash
+pip install -e .[dev]          # requires casanovo importable in the env
+pytest tests/                  # assembly + backends tests
+pytest tests/test_assembly.py  # runs WITHOUT casanovo (numpy only)
+black --line-length 79 borgonovo/ tests/
+flake8 borgonovo/ tests/       # E203 (black slice style) is expected/ignored
+```
+
+No print statements in source (use the `borgonovo` logger). Line length
+79.
+
+## Running on real data (aeserv22a)
+
+The full env (casanovo + torch + GPU) lives on **aeserv22a**; the laptop
+has no `lightning`/`casanovo`, so only the numpy-only assembly tests run
+locally. `profile`/`redecode` need the A6000.
+
+```bash
+ssh aeserv22a.scilifelab.se
+source /opt/miniconda3/etc/profile.d/conda.sh && conda activate lcasanovo
+cd /home/lukask/git/borgonovo && pip install -e . --no-deps   # once
+export CUDA_VISIBLE_DEVICES=1                                 # the free A6000
+
+MODEL=/home/lukask/.cache/casanovo/casanovo_v5_0_0_v5_0_0.ckpt
+# 1. profile (GPU); 2. assemble (CPU, ~20 s for 65k reads); 3. redecode (GPU)
+borgonovo profile  /home/lukask/pxd023419_mzml/Peng2021_Herceptin_tryp.mzML \
+    --model $MODEL --output_dir /tmp/borg --output_root tryp --force_overwrite
+borgonovo assemble /home/lukask/git/lcasanovo/pipeline/results/profiles/pxd023419_raw/Peng2021_Herceptin_*.npz \
+    --output_dir /tmp/borg --output_root Herceptin --closure-ppm 50 \
+    --prune-frac 0.4 --force_overwrite
+borgonovo redecode /home/lukask/pxd023419_mzml/Peng2021_Herceptin_tryp.mzML \
+    --consensus /tmp/borg/Herceptin.consensus.npz --model $MODEL \
+    --output_dir /tmp/borg --output_root redec_tryp --alpha 0.5 --force_overwrite
+```
+
+Analysis scripts on aeserv22a `/tmp`: `compare_align.py` (ungapped vs
+gapped × raw vs pruned), `mass_acc.py` (banded mass-aware identity),
+`diag_stuck.py` (per-column depth of low-identity templates),
+`score_redecode.py` (α=0 vs α=0.5 AA accuracy).
+
+## Current state & results (2026-06-07)
+
+Reference-free on trastuzumab/Herceptin (reference used only to score):
+
+- **Assembly**: 49 consensus templates from ~65k reads (9 enzymes) in
+  ~20 s, reconstructing the HC/LC framework and CDRs. Length-weighted
+  identity: fixed-window 0.79 → 0.845 with `--prune-frac 0.4` (LC coverage
+  90→99.5%). A *fair* banded, indel-absorbing score (`mass_block_accuracy`)
+  puts true identity at **~0.92**; mass-isobaric ambiguity (Q≡GA, GG≡N) is
+  only **~1%** — the ~7% residual is correlated model miscalls (e.g.
+  Carbamidomethyl-C → A), not alignment/tokenisation.
+- **Redecode** (tryptic Herceptin, α=0.5 vs α=0 control, identical greedy
+  code path): all 8267 spectra mean AA acc 0.478 → 0.519; the 1955
+  prior-changed spectra 0.611 → **0.786** (+0.175), 1715 improved / 146
+  worsened, AA≥0.9 share 13.6→21.6%; 3437/8267 matched a placement. So the
+  consensus prior **improves** per-spectrum accuracy where it acts.
+- Prior reference-free attempts (mass-coordinate DAG, sequence/mass OLC +
+  union-find) topped out at 0.14–0.41 — the bootstrap is the key idea.
+
+`--gapped` recruit is implemented but marginal (+0.01 AA at ~17× cost;
+off by default): it only helps the indel-framing subset.
+
+## Next steps / open
+
+- **Aggregate run**: full 9-enzyme `--use_consensus`+`--compare` pipeline
+  for aggregate redecode/bestpath numbers (redecode result above is the
+  tryptic slice only).
+- **Pairwise-attention backend**: wire the lab's pairwise-attention model
+  via `--backend` (see `backends.py`).
+- **Mixtures (2–4 mAbs)**: the v1 single-argmax-consensus / "don't fork"
+  policy must change — preserving genuine clonal branches as distinct
+  templates (per-column allele calling) becomes the central problem.
+- **Mass-aware scoring in the pipeline**: `pipeline/main.nf` already
+  reports `mass_block_accuracy`; a proper per-position metric belongs in
+  any accuracy table going forward (fixed-window under-reports indels).
+- IMGT/germline databases remain optional (numbering/low-coverage rescue),
+  never load-bearing for assembly.
+```

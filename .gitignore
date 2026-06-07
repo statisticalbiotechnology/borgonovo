@@ -16,6 +16,15 @@ htmlcov/
 *.log
 results/
 work/
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
 # envs / editors / OS
 .venv/
 venv/
