@@ -20,6 +20,7 @@ from .assembly import (  # noqa: F401
     gapped_align,
     load_assembly,
     load_profiles,
+    mass_align,
     mass_block_accuracy,
     save_assembly,
 )

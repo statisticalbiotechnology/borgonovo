@@ -146,6 +146,17 @@ def profile(
         "default."
     ),
 )
+@click.option(
+    "--mass-aware/--no-mass-aware",
+    default=False,
+    show_default=True,
+    help=(
+        "Isobaric-aware banded recruit alignment: a read that tokenised a "
+        "residue differently from the template (Q vs GA, N vs GG) stays "
+        "in-frame and abstains at the ambiguous column instead of "
+        "frame-shifting or mis-voting it. Takes precedence over --gapped."
+    ),
+)
 def assemble(
     profile_path: Tuple[str],
     output_dir: Optional[str],
@@ -155,6 +166,7 @@ def assemble(
     closure_ppm: float,
     prune_frac: float,
     gapped: bool,
+    mass_aware: bool,
 ) -> None:
     """Template-bootstrap assembly over first-pass profiles.
 
@@ -187,6 +199,7 @@ def assemble(
         fasta_path=str(bestpath_path),
         closure_ppm=closure_ppm if closure_ppm > 0 else None,
         gapped=gapped,
+        mass_aware=mass_aware,
         prune_frac=prune_frac,
     )
     logger.info("Assembly done in %.1f s", time.time() - start_time)

@@ -91,6 +91,17 @@ MAX_PROFILE_LEN = 100
 # between a read and the clean scaffold are local and rare, so a narrow
 # band around the ungapped anchor offset suffices.
 GAP_BAND = 4
+# Isobaric tolerance for the optional mass-aware recruit aligner
+# (:func:`mass_align`). ``RECRUIT_KMAX`` is the longest equal-mass block
+# (residues a side) treated as a match; 2 captures the common single-token
+# isobars (Q=GA, N=GG, …) while keeping spurious mass coincidences rare.
+RECRUIT_KMAX = 2
+RECRUIT_TOL = 0.02
+# Band radius for the mass-aware aligner's inner DP. Wider than GAP_BAND:
+# on real Herceptin, band 8 recovers pruned LC coverage (86.9→97.2%) and
+# lifts pruned identity (0.876→0.881) over band 4 at ~1.7x the cost, by
+# letting more drifted reads re-anchor in-frame (see CLAUDE.md benchmark).
+MASS_BAND = 8
 # Low-complexity read filter: drop a read if one residue exceeds this
 # fraction or it contains a homopolymer run this long (casanovo emits
 # poly-S/G/A runs when uncertain; they slide-overlap anything).
@@ -507,6 +518,156 @@ def gapped_align(cons_int, read_int, anchor, band, min_overlap):
     return pairs, overlap, matches / overlap
 
 
+def mass_align(
+    cons_int,
+    read_int,
+    anchor,
+    band,
+    min_overlap,
+    aa_mass,
+    kmax=RECRUIT_KMAX,
+    tol=RECRUIT_TOL,
+):
+    """Banded fitting alignment that, beyond the single diagonal/indel
+    moves of :func:`gapped_align`, credits an **equal-mass (isobaric)
+    block** of up to ``kmax`` read residues against up to ``kmax`` template
+    columns (Q=GA, N=GG, …).
+
+    This is the placement counterpart of the scoring move in
+    :func:`mass_block_accuracy`. A read that tokenised a residue
+    differently from the template — e.g. decoded ``GA`` where the template
+    has the isobaric ``Q`` — keeps its frame and still places, instead of
+    the ungapped :func:`best_align` frame-shifting the whole tail (identity
+    collapse → rejected below ``T_RECRUIT``) or :func:`gapped_align`
+    absorbing it as an indel and thereby voting a *wrong* single residue
+    into the ambiguous column while dropping its partner.
+
+    Block residues are credited as matches (so the read places) but are
+    deliberately **not** returned as voting pairs: the read abstains at the
+    physically ambiguous site rather than corrupt the column. Single
+    diagonal positions (match or substitution) are returned as
+    ``(read_idx, template_col)`` voting pairs, exactly like
+    :func:`gapped_align`, so a genuine minority miscall is still voted and
+    out-voted by the column.
+
+    ``aa_mass`` maps a base-residue integer to its monoisotopic mass; an
+    undetermined template column (``-1``) has no mass and never forms a
+    block. The inner loop is banded to ``±band`` around the diagonal, so
+    the cost is ``O(m·band·kmax²)`` — comparable to, not worse than, the
+    gapped aligner. Returns ``(pairs, overlap, identity)`` or ``None`` when
+    the aligned overlap is below ``min_overlap``.
+    """
+    m = int(read_int.size)
+    n = int(cons_int.size)
+    if m == 0 or n == 0:
+        return None
+    lo = max(0, anchor - band)
+    hi = min(n, anchor + m + band)
+    if hi - lo < 1:
+        return None
+    tslice = cons_int[lo:hi]
+    L = int(tslice.size)
+    d0 = anchor - lo  # slice column where read[0] sits on the diagonal
+
+    tvalid = tslice >= 0
+    tmass = np.where(tvalid, aa_mass[np.clip(tslice, 0, None)], 0.0)
+    rpc = np.concatenate([[0.0], np.cumsum(aa_mass[read_int])])
+    tpc = np.concatenate([[0.0], np.cumsum(tmass)])
+
+    neg = -1e9
+    gap = -1.0
+    dp = [[neg] * (L + 1) for _ in range(m + 1)]
+    mv = [[0] * (L + 1) for _ in range(m + 1)]  # 1 diag,2 ins,3 del,4 block
+    ba = [[0] * (L + 1) for _ in range(m + 1)]
+    bb = [[0] * (L + 1) for _ in range(m + 1)]
+    # Free start: read[0] may begin anywhere within the band of the
+    # diagonal at no cost (fitting alignment).
+    for j in range(max(0, d0 - band), min(L, d0 + band) + 1):
+        dp[0][j] = 0.0
+    # Leading read residues left of the template are insertions.
+    for i in range(1, m + 1):
+        if dp[i - 1][0] > neg:
+            dp[i][0] = dp[i - 1][0] + gap
+            mv[i][0] = 2
+    for i in range(1, m + 1):
+        ri = int(read_int[i - 1])
+        jc = i + d0
+        for j in range(max(1, jc - band), min(L, jc + band) + 1):
+            best, bm, blk_a, blk_b = neg, 0, 0, 0
+            # diagonal match / substitution (always a voting pair)
+            if dp[i - 1][j - 1] > neg:
+                hit = tvalid[j - 1] and int(tslice[j - 1]) == ri
+                v = dp[i - 1][j - 1] + (1.0 if hit else 0.0)
+                if v > best:
+                    best, bm = v, 1
+            # equal-mass (isobaric) block re-anchor (no voting pair)
+            if kmax > 1:
+                for a in range(1, min(i, kmax) + 1):
+                    mc = rpc[i] - rpc[i - a]
+                    for b in range(1, min(j, kmax) + 1):
+                        if a == 1 and b == 1:
+                            continue
+                        if dp[i - a][j - b] <= neg:
+                            continue
+                        if not bool(tvalid[j - b : j].all()):
+                            continue
+                        if abs(mc - (tpc[j] - tpc[j - b])) <= tol:
+                            v = dp[i - a][j - b] + a
+                            if v > best:
+                                best, bm, blk_a, blk_b = v, 4, a, b
+            # insertion (read residue with no template column)
+            if dp[i - 1][j] > neg:
+                v = dp[i - 1][j] + gap
+                if v > best:
+                    best, bm = v, 2
+            # deletion (template column skipped)
+            if dp[i][j - 1] > neg:
+                v = dp[i][j - 1] + gap
+                if v > best:
+                    best, bm = v, 3
+            dp[i][j] = best
+            mv[i][j] = bm
+            if bm == 4:
+                ba[i][j], bb[i][j] = blk_a, blk_b
+
+    # Free end: the read is fully consumed; the alignment may finish at any
+    # template column.
+    jstar, bestend = 0, neg
+    for j in range(L + 1):
+        if dp[m][j] > bestend:
+            bestend, jstar = dp[m][j], j
+    i, j = m, jstar
+    pairs: List[Tuple[int, int]] = []
+    aligned = 0
+    credit = 0.0
+    while i > 0 and j > 0:
+        code = mv[i][j]
+        if code == 1:  # diagonal
+            col = lo + (j - 1)
+            pairs.append((i - 1, col))
+            aligned += 1
+            if tvalid[j - 1] and int(tslice[j - 1]) == int(read_int[i - 1]):
+                credit += 1.0
+            i -= 1
+            j -= 1
+        elif code == 4:  # isobaric block: credited, abstains from voting
+            a, b = ba[i][j], bb[i][j]
+            aligned += a
+            credit += a
+            i -= a
+            j -= b
+        elif code == 2:  # insertion (read residue dropped)
+            i -= 1
+        elif code == 3:  # deletion (template column skipped)
+            j -= 1
+        else:
+            break
+    if aligned < min_overlap:
+        return None
+    pairs.reverse()
+    return pairs, aligned, credit / aligned
+
+
 # ---------------------------------------------------------------------------
 # Scoring / evaluation: local-reanchoring mass-aware identity.
 # ---------------------------------------------------------------------------
@@ -685,6 +846,12 @@ class _TemplateStore:
         self.nread: List[int] = []
         self.kindex: Dict[str, set] = defaultdict(set)
         self.gapped: bool = False  # use gapped recruit alignment
+        self.mass_aware: bool = False  # use isobaric-aware recruit alignment
+        # Monoisotopic mass per base-residue int (I→L already folded), for
+        # the mass-aware recruit aligner's equal-mass block move.
+        self.aa_mass = np.array(
+            [_AA_MONO.get(c, 0.0) for c in self._alpha], dtype=np.float64
+        )
 
     # -- read encoding ------------------------------------------------------
 
@@ -833,19 +1000,30 @@ class _TemplateStore:
         """Align to the best candidate template and vote in (or seed a new
         template). Returns ``(tid, c0, c1)`` or ``None``.
 
-        When ``self.gapped`` is set (recruit phase), the best ungapped
-        anchor is refined by a banded gapped alignment so a read with an
-        indel votes its mass-correct residues in-frame instead of
+        When ``self.gapped`` or ``self.mass_aware`` is set (recruit phase),
+        the best ungapped anchor is refined by a banded alignment so a read
+        with an indel — or, for ``mass_aware``, an isobaric tokenisation
+        difference — votes its mass-correct residues in-frame instead of
         frame-shifting; voting is column-mapped and never extends."""
-        if self.gapped:
+        if self.mass_aware or self.gapped:
             best = None  # (tid, pairs, identity)
             for tid in self.candidates(bint):
                 ung = best_align(self.cons[tid], bint, MIN_OVERLAP)
                 if ung is None:
                     continue
-                g = gapped_align(
-                    self.cons[tid], bint, ung[0], GAP_BAND, MIN_OVERLAP
-                )
+                if self.mass_aware:
+                    g = mass_align(
+                        self.cons[tid],
+                        bint,
+                        ung[0],
+                        MASS_BAND,
+                        MIN_OVERLAP,
+                        self.aa_mass,
+                    )
+                else:
+                    g = gapped_align(
+                        self.cons[tid], bint, ung[0], GAP_BAND, MIN_OVERLAP
+                    )
                 if g is None:
                     continue
                 pairs, _ovl, idn = g
@@ -896,6 +1074,7 @@ def build_assembly(
     min_template_reads: int = MIN_TEMPLATE_READS,
     iters: int = RECRUIT_ITERS,
     gapped: bool = False,
+    mass_aware: bool = False,
 ) -> Assembly:
     """Build consensus templates by template-guided iterative bootstrap.
 
@@ -905,7 +1084,11 @@ def build_assembly(
     regardless. ``gapped`` switches the recruit phase to banded gapped
     alignment (the scaffold stays ungapped), so reads with an indel vote
     their mass-correct residues in-frame instead of frame-shifting.
-    Returns an :class:`Assembly`.
+    ``mass_aware`` instead switches the recruit phase to the isobaric-aware
+    banded aligner (:func:`mass_align`): reads that tokenised a residue
+    differently from the template (Q vs GA, …) stay in-frame and abstain at
+    the ambiguous column rather than frame-shift or mis-vote it. It takes
+    precedence over ``gapped``. Returns an :class:`Assembly`.
     """
     vocab = meta["vocab"]
     token_masses = np.asarray(meta["token_masses"], dtype=np.float64)
@@ -982,6 +1165,7 @@ def build_assembly(
     placements: Dict[str, Tuple[int, int, int]] = {}
     iters = max(1, iters)
     scaffold.gapped = gapped  # gapped recruit (scaffold stayed ungapped)
+    scaffold.mass_aware = mass_aware  # isobaric-aware recruit (precedence)
     for it in range(iters):
         scaffold.cols = [[c.copy() for c in t] for t in base_cols]
         scaffold.depth = [list(d) for d in base_depth]

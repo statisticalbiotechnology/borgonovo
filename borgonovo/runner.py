@@ -146,6 +146,7 @@ class BorgonovoRunner(ModelRunner):
         fasta_path: Optional[str] = None,
         closure_ppm: Optional[float] = 50.0,
         gapped: bool = False,
+        mass_aware: bool = False,
         prune_frac: float = 0.0,
     ) -> None:
         """Build consensus templates from first-pass profiles and serialise
@@ -164,6 +165,7 @@ class BorgonovoRunner(ModelRunner):
             meta,
             closure_ppm=closure_ppm if (closure_ppm or 0) > 0 else None,
             gapped=gapped,
+            mass_aware=mass_aware,
         )
         save_assembly(assembly, consensus_path)
         logger.info(

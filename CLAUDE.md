@@ -67,7 +67,7 @@ driven by a pluggable **backend** (default casanovo).
 
 | module | role |
 |---|---|
-| `borgonovo/assembly.py` | template-bootstrap assembler + `mass_block_accuracy` scorer. **Standalone, numpy-only**, no casanovo import (so its 15 tests run without casanovo). |
+| `borgonovo/assembly.py` | template-bootstrap assembler + `mass_block_accuracy` scorer + `mass_align` isobaric-aware recruit aligner. **Standalone, numpy-only**, no casanovo import (so its 18 tests run without casanovo). |
 | `borgonovo/decode.py` | `decode_profiles` / `decode_with_priors` — free functions over a casanovo `Spec2Pep` model (public attributes only). |
 | `borgonovo/runner.py` | `BorgonovoRunner(casanovo ModelRunner)` — `profile` / `assemble` (staticmethod, backend-free) / `redecode`; `from_cli` is the casanovo backend entry point. |
 | `borgonovo/backends.py` | backend registry + `resolve_backend` (`--backend` name or `module:Class`). |
@@ -81,9 +81,11 @@ driven by a pluggable **backend** (default casanovo).
 - `Assembly` — `dist[t]` (L_t, V) summed-softmax per column, `depth[t]`,
   `placements: src -> (template_id, c0, c1)`. `consensus(tid,
   min_depth_frac)`, `column_prior(tid, col)`.
-- `build_assembly(reads, meta, closure_ppm=50, gapped=False, ...)`,
-  `assembly_sequences(assembly, min_depth_frac=0.0)`, `save_assembly` /
-  `load_assembly`, `best_align` (ungapped) / `gapped_align` (banded),
+- `build_assembly(reads, meta, closure_ppm=50, gapped=False,
+  mass_aware=False, ...)`, `assembly_sequences(assembly,
+  min_depth_frac=0.0)`, `save_assembly` / `load_assembly`, `best_align`
+  (ungapped) / `gapped_align` (banded) / `mass_align` (banded +
+  isobaric-block re-anchor, votes only single diagonals),
   `mass_block_accuracy(contig, references)` → `(aa_id, mass_acc)`.
 
 ### Mass-aware accuracy: the local-reanchoring idea (design note)
@@ -127,6 +129,56 @@ the "Mass-aware accuracy" subsection of `paper/borgonovo_jpr.tex`;
 prototype `/tmp/mass_acc.py` on aeserv22a. **Open**: a per-spectrum
 (not just per-contig) mass-aware score, and folding it into the pipeline
 accuracy tables as the primary metric.
+
+### Mass-aware accuracy as a *placement* operation (`mass_align`, `--mass-aware`)
+
+The same local-reanchoring move now also drives **recruitment**, not just
+scoring — the Schulte/Snijder mass-based-placement idea the paper cites
+but said borgonovo did *not* do. `mass_align` (assembly.py) is
+`gapped_align` plus the equal-mass block move from `_banded_credit`: a
+read that tokenised a residue differently from the template (decoded `GA`
+where the template has the isobaric `Q`) keeps its frame and still places,
+instead of the **ungapped** default frame-shifting the whole tail
+(identity 1.0→0.58 on one isobaric split → rejected below `T_RECRUIT`) or
+**gapped** absorbing it as an indel and voting a *wrong* single residue
+into the ambiguous column while dropping its partner. The block is
+credited (so the read places) but casts **no vote** — it abstains at the
+physically ambiguous site rather than corrupt the column. Single diagonals
+(match/substitution) still vote, so minority miscalls are still out-voted.
+Wire: `build_assembly(mass_aware=True)` → `_TemplateStore.place` →
+`runner.assemble` → `borgonovo assemble --mass-aware`; takes precedence
+over `--gapped`. Recruit-only (scaffold stays ungapped), mirroring gapped.
+
+**Benchmark** (real 9-protease Herceptin, 65 073 reads, reference used only
+to score; `/tmp/bench_mass.py` on aeserv22a). The three recruit aligners
+split into precision vs recall:
+
+| recruit | reads placed | mean depth | raw fixed-AA | pruned fixed-AA | pruned mass-AA | pruned LC% | cost |
+|---|---|---|---|---|---|---|---|
+| ungapped (default) | 22 138 | 241 | 0.792 | 0.845 | 0.934 | 99.5 | 18 s |
+| **mass-aware (band 8)** | 23 227 | 273 | **0.805** | **0.881** | **0.944** | 97.2 | 476 s |
+| gapped | 26 905 | 301 | 0.802 | 0.859 | 0.929 | 97.2 | 319 s |
+
+Mass-aware (the baked-in `MASS_BAND=8`) wins **every identity metric** — it
+abstains at ambiguous sites rather than mis-vote them — at coverage equal
+to gapped. Gapped wins **raw recall/depth** (+21.5% reads, +25% depth) but
+at lower identity: its loose, near-unbanded inner DP recruits more reads
+but mis-votes indel/isobaric sites, and those extra reads don't improve the
+consensus (same LC coverage, lower identity). The *fair* indel+isobaric
+score is **~0.882 for all three** — the contigs carry the same underlying
+sequence; the differences are purely frame-shift/mis-vote artifacts the
+fixed-window metric sees and the fair metric forgives. Consistent with the
+predicted ceiling (isobaric ambiguity ~1%; the ~7% residual is correlated
+model error, not tokenisation), so the gain is real but modest: pruned
+fixed-window 0.845→0.881 (+3.6 pt), best of any recruit, at ~26x the
+ungapped cost (the Python DP — a Cython/vectorised rewrite is the obvious
+optimisation if it becomes the default). Band tuning (4→8) was the key:
+band 4 under-recruited and the depth-relative `--prune-frac 0.4` trimmed
+pruned LC coverage to 86.9%; band 8 recovers it to 97.2% **and** lifts
+identity. **Open**: gapped still places ~3.7k more reads than mass-aware
+(reads needing >8 drift) — but they lower identity at equal coverage, so
+precision (mass-aware) beats recall (gapped) here; revisit if a coverage-
+limited region needs them.
 
 ### Adding a backend (e.g. a pairwise-attention model)
 
@@ -181,7 +233,7 @@ gapped × raw vs pruned), `mass_acc.py` (banded mass-aware identity),
 `diag_stuck.py` (per-column depth of low-identity templates),
 `score_redecode.py` (α=0 vs α=0.5 AA accuracy).
 
-## Current state & results (2026-06-07)
+## Current state & results (2026-06-08)
 
 Reference-free on trastuzumab/Herceptin (reference used only to score):
 
@@ -192,6 +244,12 @@ Reference-free on trastuzumab/Herceptin (reference used only to score):
   puts true identity at **~0.92**; mass-isobaric ambiguity (Q≡GA, GG≡N) is
   only **~1%** — the ~7% residual is correlated model miscalls (e.g.
   Carbamidomethyl-C → A), not alignment/tokenisation.
+- **Mass-aware recruit** (`--mass-aware`, the local-reanchoring idea moved
+  from scoring into placement; see its subsection above): lifts pruned
+  fixed-window identity **0.845 → 0.881** and pruned mass-AA 0.934 → 0.944
+  at LC coverage 97.2%, beating both the ungapped default and `--gapped` on
+  every identity metric by abstaining at ambiguous sites instead of
+  mis-voting. Cost ~26× the ungapped recruit (Python DP).
 - **Redecode** (tryptic Herceptin, α=0.5 vs α=0 control, identical greedy
   code path): all 8267 spectra mean AA acc 0.478 → 0.519; the 1955
   prior-changed spectra 0.611 → **0.786** (+0.175), 1715 improved / 146
@@ -201,7 +259,9 @@ Reference-free on trastuzumab/Herceptin (reference used only to score):
   union-find) topped out at 0.14–0.41 — the bootstrap is the key idea.
 
 `--gapped` recruit is implemented but marginal (+0.01 AA at ~17× cost;
-off by default): it only helps the indel-framing subset.
+off by default): it only helps the indel-framing subset, and `--mass-aware`
+now dominates it on identity (it abstains rather than mis-votes the
+ambiguous columns gapped corrupts).
 
 ## Next steps / open
 
@@ -216,6 +276,13 @@ off by default): it only helps the indel-framing subset.
 - **Mass-aware scoring in the pipeline**: `pipeline/main.nf` already
   reports `mass_block_accuracy`; a proper per-position metric belongs in
   any accuracy table going forward (fixed-window under-reports indels).
+- **`--mass-aware` follow-ups** (placement use now landed, see its
+  subsection): (1) speed — the recruit DP is pure Python (~26× ungapped);
+  a Cython/numba/vectorised `mass_align` would let it be the default and
+  feed the redecode placements; (2) run it through `redecode`/`--compare`
+  to see if the cleaner, deeper consensus improves per-spectrum decoding,
+  not just contig identity; (3) make `--prune-frac` absolute (not
+  depth-relative) so it composes with the depth gain.
 - IMGT/germline databases remain optional (numbering/low-coverage rescue),
   never load-bearing for assembly.
 ```

@@ -237,6 +237,70 @@ def test_gapped_align_absorbs_insertion():
     assert 3 not in {ri for ri, _ in pairs}
 
 
+def test_mass_align_credits_isobaric_block_without_voting_it():
+    """A read that tokenised a Q as the isobaric GA must keep its frame
+    (high identity, so it places) yet cast no vote into the ambiguous Q
+    column — the failure mode of both the ungapped and gapped aligners."""
+    from borgonovo.assembly import _AA_MONO, best_align, mass_align
+
+    alpha = "ACDEFGHKLMNPQRSTVWY"
+    idx = {c: k for k, c in enumerate(alpha)}
+    aa_mass = np.array([_AA_MONO[c] for c in alpha], dtype=np.float64)
+    enc = lambda s: np.array([idx[c] for c in s], dtype=np.int16)  # noqa: E731
+
+    cons = enc("PEPTLDEQKRVLNGFATSY")  # Q is template column 7
+    read = enc("PEPTLDEGAKRVLNGFATSY")  # GA where the template has Q
+
+    # the default ungapped aligner collapses on the isobaric length slip
+    _off, ung_id, _ovl = best_align(cons, read, 8)
+    assert ung_id < 0.7
+
+    anchor = best_align(cons, read, 8)[0]
+    res = mass_align(cons, read, anchor, 4, 8, aa_mass)
+    assert res is not None
+    pairs, overlap, ident = res
+    assert ident > 0.95  # block credited -> read places (>= T_RECRUIT)
+    cols = {col for _ri, col in pairs}
+    assert 7 not in cols  # the Q column gets no (wrong) vote
+    # frame maintained downstream: the read's K maps to template column 8
+    k_to_8 = [ri for ri, col in pairs if col == 8]
+    assert k_to_8 and read[k_to_8[0]] == idx["K"]
+
+
+def test_mass_aware_recruit_still_reconstructs_truth():
+    """Parity: the mass-aware recruit path reconstructs the truth on clean
+    toy reads, exactly like the ungapped default and the gapped path."""
+    reads = _tiling_reads()
+    assembly = build_assembly(
+        reads, _meta(), min_template_reads=1, mass_aware=True
+    )
+    seq, _ = assembly_sequences(assembly)[0]
+    assert seq == TRUTH
+
+
+def test_mass_aware_recruits_isobaric_reads():
+    """End-to-end: reads tokenising a K as the isobaric GA (57+71==128 in
+    the toy table) are recruited and vote in-frame, so the consensus still
+    recovers the truth and the isobaric reads get a placement (recall)."""
+    truth = "ACDEFHLMKCDEFHLMAC"  # single K (idx 8); no other 'G'/'GA'
+    reads = []
+    for k, off in enumerate(range(0, len(truth) - 10 + 1)):
+        reads.append(_make_read(truth[off : off + 10], conf=0.95, src=f"k{k}"))
+    iso_srcs = []
+    for off in (3, 4, 5):  # windows spanning the K
+        win = truth[off : off + 10]
+        assert "K" in win
+        src = f"iso{off}"
+        iso_srcs.append(src)
+        reads.append(_make_read(win.replace("K", "GA"), conf=0.9, src=src))
+
+    asm = build_assembly(reads, _meta(), min_template_reads=5, mass_aware=True)
+    seq0, _ = assembly_sequences(asm)[0]
+    assert seq0 == truth
+    placed = set(asm.placements)
+    assert all(s in placed for s in iso_srcs)
+
+
 def test_mass_block_accuracy_credits_isobaric_not_substitution():
     from borgonovo.assembly import mass_block_accuracy
 
