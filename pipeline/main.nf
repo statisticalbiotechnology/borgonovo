@@ -17,6 +17,11 @@ params.compare          = false  // run both lcasanovo and upstream casanovo and
 params.use_consensus    = false  // additionally run profile → assemble → redecode
 params.tol_da           = 0.05   // consensus layout node binning tolerance (abs Da)
 params.redecode_alpha   = 0.5    // prior blend weight for second-pass decoding
+// Software environments (override per machine/cluster, e.g.
+// `--lca_env /shared/envs/lcasanovo`). Conda env path or name; a cluster
+// using containers instead can override these per-process in a config.
+params.lca_env          = '/home/lukask/miniconda3/envs/lcasanovo'
+params.orig_env         = '/home/lukask/miniconda3/envs/casanovo_orig'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -153,7 +158,7 @@ process CONVERT_RAW {
 process CASANOVO_LCASANOVO {
     tag "$accession / ${spectrum_file.name}"
     publishDir "${params.outdir}/predictions/lcasanovo/${accession}", mode: 'copy'
-    conda '/home/lukask/miniconda3/envs/lcasanovo'
+    conda params.lca_env
 
     input:
     tuple val(accession), path(spectrum_file)
@@ -179,7 +184,7 @@ process CASANOVO_LCASANOVO {
 process CASANOVO_ORIGINAL {
     tag "$accession / ${spectrum_file.name}"
     publishDir "${params.outdir}/predictions/original/${accession}", mode: 'copy'
-    conda '/home/lukask/miniconda3/envs/casanovo_orig'
+    conda params.orig_env
 
     input:
     tuple val(accession), path(spectrum_file)
@@ -215,7 +220,7 @@ process CASANOVO_ORIGINAL {
 process PROFILE_LCA {
     tag "$accession / ${spectrum_file.name}"
     publishDir "${params.outdir}/profiles/${accession}", mode: 'copy'
-    conda '/home/lukask/miniconda3/envs/lcasanovo'
+    conda params.lca_env
 
     input:
     tuple val(accession), path(spectrum_file)
@@ -242,7 +247,7 @@ process PROFILE_LCA {
 process ASSEMBLE_LCA {
     tag "$accession"
     publishDir "${params.outdir}/consensus/${accession}", mode: 'copy'
-    conda '/home/lukask/miniconda3/envs/lcasanovo'
+    conda params.lca_env
 
     input:
     tuple val(accession), path(npzs, stageAs: "profiles/*")
@@ -265,7 +270,7 @@ process ASSEMBLE_LCA {
 process REDECODE_LCA {
     tag "$accession / ${spectrum_file.name}"
     publishDir "${params.outdir}/predictions/redecoded/${accession}", mode: 'copy'
-    conda '/home/lukask/miniconda3/envs/lcasanovo'
+    conda params.lca_env
 
     input:
     tuple val(accession), path(spectrum_file), path(consensus)

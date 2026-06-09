@@ -23,7 +23,11 @@ from .assembly import (
     load_profiles,
     save_assembly,
 )
-from .decode import decode_profiles, decode_with_priors
+from .decode import (
+    decode_profiles,
+    decode_profiles_with_priors,
+    decode_with_priors,
+)
 
 logger = logging.getLogger("borgonovo")
 
@@ -320,4 +324,128 @@ class BorgonovoRunner(ModelRunner):
         self.writer.save()
         logger.info(
             "Wrote re-decoded mzTab (alpha=%.2f) to %s", alpha, results_path
+        )
+
+    # -- iterative refinement: second-pass profiling (re-assemble) -----------
+
+    def redecode_profiles(
+        self,
+        peak_path: Iterable[str],
+        consensus_path: str,
+        model_profile_path: str,
+        blended_profile_path: str,
+        alpha: float = 0.5,
+    ) -> None:
+        """Re-decode each placed spectrum along the consensus-steered path
+        and serialise the resulting per-step profiles in the same ``.npz``
+        schema as :meth:`profile`, so the assembly can be re-run on the
+        refined reads (iterative refinement). Writes two files: the
+        model-raw profiles (``model_profile_path``) and the blended
+        profiles (``blended_profile_path``); see
+        :func:`borgonovo.decode.decode_profiles_with_priors`. Unplaced
+        spectra fall back to the plain model profile in both."""
+        self.initialize_trainer(train=False)
+        self.initialize_tokenizer()
+        self.initialize_model(train=False)
+        test_paths = self._get_input_paths(peak_path, False, "test")
+        self.initialize_data_module(test_paths=test_paths)
+        self.loaders.setup(stage="test", annotated=False)
+
+        assembly = load_assembly(consensus_path)
+        reverse_decoder = self.model.tokenizer.reverse
+        device = self._device()
+        model = self.model.to(device)
+        model.eval()
+
+        m_profiles, b_profiles, lengths = [], [], []
+        peak_files, scan_ids = [], []
+        precursor_mz, precursor_charge, precursor_mass = [], [], []
+        n_total = n_placed = 0
+
+        with torch.no_grad():
+            for batch in self.loaders.predict_dataloader():
+                mzs, ints, precursors, _ = model._process_batch(batch)
+                files = list(batch["peak_file"])
+                scans = list(batch["scan_id"])
+                priors = []
+                for i in range(mzs.shape[0]):
+                    n_total += 1
+                    scan = scans[i]
+                    src = "%s::%s" % (
+                        str(files[i]),
+                        str(scan.item() if torch.is_tensor(scan) else scan),
+                    )
+                    pl = assembly.placements.get(src)
+                    if pl is None:
+                        priors.append(None)
+                        continue
+                    tid, c0, c1 = pl
+                    n_placed += 1
+                    if reverse_decoder:
+                        priors.append(
+                            lambda step, tid=tid, c1=c1: (
+                                assembly.column_prior(tid, c1 - step)
+                            )
+                        )
+                    else:
+                        priors.append(
+                            lambda step, tid=tid, c0=c0: (
+                                assembly.column_prior(tid, c0 + step)
+                            )
+                        )
+
+                mprof, bprof = decode_profiles_with_priors(
+                    model,
+                    mzs.to(device),
+                    ints.to(device),
+                    precursors.to(device),
+                    priors,
+                    alpha=alpha,
+                )
+                pre = precursors.cpu().numpy()
+                for i in range(len(mprof)):
+                    m_profiles.append(mprof[i].astype(np.float32))
+                    b_profiles.append(bprof[i].astype(np.float32))
+                    lengths.append(mprof[i].shape[0])
+                    peak_files.append(str(files[i]))
+                    scan = scans[i]
+                    scan_ids.append(
+                        str(scan.item() if torch.is_tensor(scan) else scan)
+                    )
+                    precursor_mass.append(float(pre[i, 0]))
+                    precursor_charge.append(int(pre[i, 1]))
+                    precursor_mz.append(float(pre[i, 2]))
+
+        vocab_tokens = [""] * model.vocab_size
+        for tok, idx in model.tokenizer.index.items():
+            if 0 <= idx < model.vocab_size:
+                vocab_tokens[idx] = tok
+        meta = dict(
+            lengths=np.asarray(lengths, dtype=np.int32),
+            peak_file=np.asarray(peak_files),
+            scan_id=np.asarray(scan_ids),
+            precursor_mz=np.asarray(precursor_mz, dtype=np.float64),
+            precursor_charge=np.asarray(precursor_charge, dtype=np.int32),
+            precursor_mass=np.asarray(precursor_mass, dtype=np.float64),
+            token_masses=model.token_masses.cpu().numpy(),
+            vocab_tokens=np.asarray(vocab_tokens),
+            stop_int=np.int32(model.stop_token),
+            decoding_order=("C_to_N" if model.tokenizer.reverse else "N_to_C"),
+        )
+        for path, profs in (
+            (model_profile_path, m_profiles),
+            (blended_profile_path, b_profiles),
+        ):
+            concat = (
+                np.concatenate(profs, axis=0).astype(np.float32)
+                if profs
+                else np.zeros((0, model.vocab_size), dtype=np.float32)
+            )
+            np.savez_compressed(path, profiles_concat=concat, **meta)
+        logger.info(
+            "redecode_profiles: %d/%d spectra placed; wrote %s, %s",
+            n_placed,
+            n_total,
+            model_profile_path,
+            blended_profile_path,
         )

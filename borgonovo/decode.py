@@ -77,6 +77,97 @@ def decode_profiles(
     return profiles
 
 
+def decode_profiles_with_priors(
+    model,
+    mzs: torch.Tensor,
+    intensities: torch.Tensor,
+    precursors: torch.Tensor,
+    priors: List[Optional[Callable[[int], Optional[np.ndarray]]]],
+    alpha: float = 0.5,
+) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+    """Greedy decode along a prior-steered path, emitting full per-step
+    profiles for re-assembly (the iterative-refinement second pass).
+
+    Like :func:`decode_with_priors` the next token at each step is the
+    argmax of the blended ``(1-alpha)*model + alpha*prior`` distribution
+    (so the consensus steers the decode path), but instead of returning
+    only that path it returns, for every spectrum, the full softmax at
+    each step in **two** forms:
+
+    * ``model_profiles`` — the model's *raw* softmax along the steered
+      path. Re-assembling these reflects the model's re-evaluation under
+      the prior-guided path without re-injecting the consensus into the
+      votes (the principled iteration).
+    * ``blended_profiles`` — the blended softmax actually used to choose
+      the path. Re-assembling these re-injects ``alpha*prior`` into every
+      vote, i.e. deliberately double-counts the consensus (the naive
+      iteration, expected to entrench correlated errors).
+
+    Both share the same token path and length; the caller can re-assemble
+    either (and compare). Stop token excluded.
+    """
+    memories, mem_masks = model.encoder(mzs, intensities)
+    batch = mzs.shape[0]
+    device = model.device
+
+    tokens = torch.zeros(batch, 0, dtype=torch.int64, device=device)
+    finished = torch.zeros(batch, dtype=torch.bool, device=device)
+    model_steps: List[np.ndarray] = []
+    blended_steps: List[np.ndarray] = []
+
+    for step in range(model.max_peptide_len):
+        logits = model.decoder(
+            tokens=tokens,
+            memory=memories,
+            memory_key_padding_mask=mem_masks,
+            precursors=precursors,
+        )
+        probs = model.softmax(logits)[:, -1, :]  # (batch, vocab)
+        raw = probs.detach().cpu().numpy()
+        blended = raw.copy()
+        for i in range(batch):
+            if finished[i] or priors[i] is None:
+                continue
+            prior = priors[i](step)
+            if prior is None:
+                continue
+            mix = (1.0 - alpha) * raw[i] + alpha * prior
+            s = mix.sum()
+            if s > 0:
+                blended[i] = mix / s
+        model_steps.append(raw)
+        blended_steps.append(blended)
+
+        next_tokens = blended.argmax(axis=-1)
+        tokens = torch.cat(
+            [
+                tokens,
+                torch.from_numpy(next_tokens.astype(np.int64))
+                .to(device)
+                .unsqueeze(1),
+            ],
+            dim=1,
+        )
+        finished |= torch.from_numpy(next_tokens).to(device) == (
+            model.stop_token
+        )
+        if finished.all():
+            break
+
+    model_all = np.stack(model_steps, axis=1)  # (batch, n_steps, vocab)
+    blended_all = np.stack(blended_steps, axis=1)
+    token_seq = tokens.cpu().numpy()
+
+    model_profiles: List[np.ndarray] = []
+    blended_profiles: List[np.ndarray] = []
+    for b in range(batch):
+        stop_pos = np.where(token_seq[b] == model.stop_token)[0]
+        length = int(stop_pos[0]) if stop_pos.size > 0 else token_seq.shape[1]
+        model_profiles.append(model_all[b, :length, :].astype(np.float32))
+        blended_profiles.append(blended_all[b, :length, :].astype(np.float32))
+    return model_profiles, blended_profiles
+
+
 def decode_with_priors(
     model,
     mzs: torch.Tensor,
