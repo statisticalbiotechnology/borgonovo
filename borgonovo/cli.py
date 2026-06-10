@@ -1,5 +1,5 @@
 """borgonovo command-line interface: ``profile`` / ``assemble`` /
-``redecode``.
+``redecode`` / ``redecode-profiles``.
 
 Reuses casanovo's shared CLI option groups, model download/setup and
 output/logging helpers (it is a consumer of casanovo, not a fork), and
@@ -273,6 +273,86 @@ def redecode(
         utils.log_annotate_report(
             runner.writer.psms, start_time=start_time, end_time=time.time()
         )
+
+
+@main.command(name="redecode-profiles", cls=_SharedParams)
+@click.argument(
+    "peak_path",
+    required=True,
+    nargs=-1,
+    type=click.Path(exists=True, dir_okay=True),
+)
+@click.option(
+    "--consensus",
+    "consensus_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help=".npz consensus assembly from `borgonovo assemble`.",
+)
+@click.option(
+    "--alpha",
+    default=0.5,
+    type=float,
+    show_default=True,
+    help="Prior blend weight steering the re-decode path.",
+)
+@click.option(
+    "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
+)
+def redecode_profiles(
+    peak_path: Tuple[str],
+    consensus_path: str,
+    alpha: float,
+    model: Optional[str],
+    config: Optional[str],
+    output_dir: Optional[str],
+    output_root: Optional[str],
+    verbosity: str,
+    force_overwrite: bool,
+    backend: str,
+) -> None:
+    """Second-pass profiling for iterative-refinement experiments.
+
+    Re-decodes each placed spectrum along the consensus-steered path and
+    writes the per-step profiles in the `borgonovo profile` .npz schema, so
+    the refined reads can be re-assembled (then scored). Emits two files:
+    ``<output_root>.model.npz`` (the model's softmax along the steered path)
+    and ``<output_root>.blended.npz`` (the prior-blended softmax). See the
+    paper's iterative-refinement section; the result there is that
+    re-assembling either does not improve the consensus.
+    """
+    output_path, output_root_name = _prep(
+        output_dir, output_root, force_overwrite, verbosity
+    )
+    start_time = time.time()
+    utils.log_system_info()
+    model_npz = output_path / f"{output_root_name}.model.npz"
+    blended_npz = output_path / f"{output_root_name}.blended.npz"
+    utils.check_dir_file_exists(output_path, f"{output_root_name}.model.npz")
+    utils.check_dir_file_exists(output_path, f"{output_root_name}.blended.npz")
+    runner_cls = resolve_backend(backend)
+    with runner_cls.from_cli(
+        model=model,
+        config=config,
+        output_dir=output_path,
+        output_root=output_root_name,
+    ) as runner:
+        logger.info(
+            "Re-decode profiling (backend=%s, alpha=%.2f) from:",
+            backend,
+            alpha,
+        )
+        for peak_file in peak_path:
+            logger.info("  %s", peak_file)
+        logger.info("  consensus: %s", consensus_path)
+        runner.redecode_profiles(
+            peak_path,
+            consensus_path,
+            str(model_npz),
+            str(blended_npz),
+            alpha=alpha,
+        )
+    logger.info("Re-decode profiling done in %.1f s", time.time() - start_time)
 
 
 if __name__ == "__main__":

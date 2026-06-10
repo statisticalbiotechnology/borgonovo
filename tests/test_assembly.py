@@ -351,3 +351,31 @@ def test_assembly_dataclass_consensus_skips_empty_columns():
     seq, conf = asm.consensus(0)
     assert seq == "AC"
     assert conf.size == 2
+
+
+def test_build_batch_priors_maps_placements_to_columns():
+    """The shared prior-builder maps each placed spectrum's decode step to
+    the right consensus column (reverse: c1-step, forward: c0+step) and
+    returns None for unplaced spectra."""
+    from borgonovo.assembly import build_batch_priors
+
+    class _Asm:
+        placements = {"f::1": (0, 2, 7), "f::2": (1, 0, 3)}
+
+        def column_prior(self, tid, col):
+            return np.array([tid, col], dtype=float)  # tag for checking
+
+    a = _Asm()
+    srcs = ["f::1", "f::2", "f::missing"]
+
+    priors, n = build_batch_priors(a, srcs, reverse=True)
+    assert n == 2
+    assert priors[2] is None  # unplaced spectrum gets no prior
+    np.testing.assert_array_equal(priors[0](0), [0, 7])  # c1=7 - step 0
+    np.testing.assert_array_equal(priors[0](3), [0, 4])  # c1=7 - step 3
+    np.testing.assert_array_equal(priors[1](0), [1, 3])  # c1=3 - step 0
+
+    priors_f, n_f = build_batch_priors(a, srcs, reverse=False)
+    assert n_f == 2
+    np.testing.assert_array_equal(priors_f[0](0), [0, 2])  # c0=2 + step 0
+    np.testing.assert_array_equal(priors_f[0](2), [0, 4])  # c0=2 + step 2

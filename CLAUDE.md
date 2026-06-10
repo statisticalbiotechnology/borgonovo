@@ -156,7 +156,7 @@ split into precision vs recall:
 | recruit | reads placed | mean depth | raw fixed-AA | pruned fixed-AA | pruned mass-AA | pruned LC% | cost |
 |---|---|---|---|---|---|---|---|
 | ungapped (default) | 22 138 | 241 | 0.792 | 0.845 | 0.934 | 99.5 | 18 s |
-| **mass-aware (band 8)** | 23 227 | 273 | **0.805** | **0.881** | **0.944** | 97.2 | 476 s |
+| **mass-aware (band 8)** | 23 227 | 273 | **0.805** | **0.881** | **0.944** | 97.2 | 39 s* |
 | gapped | 26 905 | 301 | 0.802 | 0.859 | 0.929 | 97.2 | 319 s |
 
 Mass-aware (the baked-in `MASS_BAND=8`) wins **every identity metric** — it
@@ -170,9 +170,12 @@ sequence; the differences are purely frame-shift/mis-vote artifacts the
 fixed-window metric sees and the fair metric forgives. Consistent with the
 predicted ceiling (isobaric ambiguity ~1%; the ~7% residual is correlated
 model error, not tokenisation), so the gain is real but modest: pruned
-fixed-window 0.845→0.881 (+3.6 pt), best of any recruit, at ~26x the
-ungapped cost (the Python DP — a Cython/vectorised rewrite is the obvious
-optimisation if it becomes the default). Band tuning (4→8) was the key:
+fixed-window 0.845→0.881 (+3.6 pt), best of any recruit. The banded DPs
+(`_mass_align_fill`/`_gapped_align_fill`) are now numba-jitted (optional
+`pip install .[speed]`; plain-Python fallback keeps the numpy-only tests
+working), which cut the full mass-aware assemble from 476 s to **39 s** —
+~2x the ungapped recruit (was ~26x), making it viable as a default.
+Band tuning (4→8) was the key:
 band 4 under-recruited and the depth-relative `--prune-frac 0.4` trimmed
 pruned LC coverage to 86.9%; band 8 recovers it to 97.2% **and** lifts
 identity. **Open**: gapped still places ~3.7k more reads than mass-aware
@@ -249,7 +252,8 @@ Reference-free on trastuzumab/Herceptin (reference used only to score):
   fixed-window identity **0.845 → 0.881** and pruned mass-AA 0.934 → 0.944
   at LC coverage 97.2%, beating both the ungapped default and `--gapped` on
   every identity metric by abstaining at ambiguous sites instead of
-  mis-voting. Cost ~26× the ungapped recruit (Python DP).
+  mis-voting. With the numba-jitted DP (`.[speed]`) the full assemble is
+  39 s (~2× ungapped; was ~26× as pure Python), so it can be a default.
 - **Redecode** (tryptic Herceptin, α=0.5 vs α=0 control, identical greedy
   code path): all 8267 spectra mean AA acc 0.478 → 0.519; the 1955
   prior-changed spectra 0.611 → **0.786** (+0.175), 1715 improved / 146
@@ -277,12 +281,12 @@ ambiguous columns gapped corrupts).
   reports `mass_block_accuracy`; a proper per-position metric belongs in
   any accuracy table going forward (fixed-window under-reports indels).
 - **`--mass-aware` follow-ups** (placement use now landed, see its
-  subsection): (1) speed — the recruit DP is pure Python (~26× ungapped);
-  a Cython/numba/vectorised `mass_align` would let it be the default and
-  feed the redecode placements; (2) run it through `redecode`/`--compare`
-  to see if the cleaner, deeper consensus improves per-spectrum decoding,
-  not just contig identity; (3) make `--prune-frac` absolute (not
-  depth-relative) so it composes with the depth gain.
+  subsection): (1) speed — **done**: the recruit DPs are numba-jitted
+  (`.[speed]`), 476 s → 39 s (~2× ungapped), so mass-aware can become the
+  default and feed the redecode placements; (2) run it through
+  `redecode`/`--compare` to see if the cleaner, deeper consensus improves
+  per-spectrum decoding, not just contig identity; (3) make `--prune-frac`
+  absolute (not depth-relative) so it composes with the depth gain.
 - IMGT/germline databases remain optional (numbering/low-coverage rescue),
   never load-bearing for assembly.
 ```

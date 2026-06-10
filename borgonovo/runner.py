@@ -19,6 +19,7 @@ from casanovo.denovo.model_runner import ModelRunner
 from .assembly import (
     assembly_sequences,
     build_assembly,
+    build_batch_priors,
     load_assembly,
     load_profiles,
     save_assembly,
@@ -30,6 +31,20 @@ from .decode import (
 )
 
 logger = logging.getLogger("borgonovo")
+
+
+def _batch_srcs(batch) -> list:
+    """``peak_file::scan_id`` placement keys for a prediction batch."""
+    files = list(batch["peak_file"])
+    scans = list(batch["scan_id"])
+    return [
+        "%s::%s"
+        % (
+            str(files[i]),
+            str(scans[i].item() if torch.is_tensor(scans[i]) else scans[i]),
+        )
+        for i in range(len(files))
+    ]
 
 
 class BorgonovoRunner(ModelRunner):
@@ -235,34 +250,14 @@ class BorgonovoRunner(ModelRunner):
         with torch.no_grad():
             for batch in self.loaders.predict_dataloader():
                 mzs, ints, precursors, _ = model._process_batch(batch)
+                srcs = _batch_srcs(batch)
+                priors, placed = build_batch_priors(
+                    assembly, srcs, reverse_decoder
+                )
+                n_total += len(srcs)
+                n_placed += placed
                 files = list(batch["peak_file"])
                 scans = list(batch["scan_id"])
-                priors = []
-                for i in range(mzs.shape[0]):
-                    n_total += 1
-                    scan = scans[i]
-                    src = "%s::%s" % (
-                        str(files[i]),
-                        str(scan.item() if torch.is_tensor(scan) else scan),
-                    )
-                    pl = assembly.placements.get(src)
-                    if pl is None:
-                        priors.append(None)
-                        continue
-                    tid, c0, c1 = pl
-                    n_placed += 1
-                    if reverse_decoder:
-                        priors.append(
-                            lambda step, tid=tid, c1=c1: (
-                                assembly.column_prior(tid, c1 - step)
-                            )
-                        )
-                    else:
-                        priors.append(
-                            lambda step, tid=tid, c0=c0: (
-                                assembly.column_prior(tid, c0 + step)
-                            )
-                        )
 
                 results = decode_with_priors(
                     model,
@@ -367,32 +362,12 @@ class BorgonovoRunner(ModelRunner):
                 mzs, ints, precursors, _ = model._process_batch(batch)
                 files = list(batch["peak_file"])
                 scans = list(batch["scan_id"])
-                priors = []
-                for i in range(mzs.shape[0]):
-                    n_total += 1
-                    scan = scans[i]
-                    src = "%s::%s" % (
-                        str(files[i]),
-                        str(scan.item() if torch.is_tensor(scan) else scan),
-                    )
-                    pl = assembly.placements.get(src)
-                    if pl is None:
-                        priors.append(None)
-                        continue
-                    tid, c0, c1 = pl
-                    n_placed += 1
-                    if reverse_decoder:
-                        priors.append(
-                            lambda step, tid=tid, c1=c1: (
-                                assembly.column_prior(tid, c1 - step)
-                            )
-                        )
-                    else:
-                        priors.append(
-                            lambda step, tid=tid, c0=c0: (
-                                assembly.column_prior(tid, c0 + step)
-                            )
-                        )
+                srcs = _batch_srcs(batch)
+                priors, placed = build_batch_priors(
+                    assembly, srcs, reverse_decoder
+                )
+                n_total += len(srcs)
+                n_placed += placed
 
                 mprof, bprof = decode_profiles_with_priors(
                     model,

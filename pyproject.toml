@@ -7,7 +7,7 @@ name = "borgonovo"
 version = "0.1.0"
 description = "Reference-free antibody sequence assembly on top of Casanovo de novo peptide sequencing."
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 dependencies = [
     # borgonovo is a *consumer* of casanovo: it imports casanovo's model,
@@ -21,6 +21,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "black", "flake8"]
+# Optional JIT for the banded recruit DPs (mass_align/gapped_align); without
+# it they fall back to plain Python. ~12x faster end-to-end assembly with it.
+speed = ["numba"]
 
 [project.scripts]
 borgonovo = "borgonovo.cli:main"
@@ -30,4 +33,4 @@ include = ["borgonovo*"]
 
 [tool.black]
 line-length = 79
-target-version = ["py38"]
+target-version = ["py310"]

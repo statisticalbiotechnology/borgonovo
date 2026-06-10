@@ -52,12 +52,34 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
 logger = logging.getLogger("borgonovo")
+
+
+# Optional numba JIT for the banded recruit DPs (the only Python hot loops).
+# When numba is importable the inner DP is compiled (~10-50x); otherwise the
+# same code runs as plain (slower) Python, so the package stays importable
+# and the numpy-only tests pass without numba installed.
+try:
+    from numba import njit as _njit  # noqa: F401
+
+    _HAVE_NUMBA = True
+except Exception:  # pragma: no cover - exercised only without numba
+    _HAVE_NUMBA = False
+
+    def _njit(*args, **kwargs):
+        """No-op @njit fallback (decorator with or without arguments)."""
+        if len(args) == 1 and callable(args[0]) and not kwargs:
+            return args[0]
+
+        def _wrap(func):
+            return func
+
+        return _wrap
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +319,46 @@ def canonical_token_masses(
 # ---------------------------------------------------------------------------
 
 
+def build_batch_priors(
+    assembly: "Assembly", srcs: Sequence[str], reverse: bool
+) -> Tuple[List[Optional[Callable[[int], Optional[np.ndarray]]]], int]:
+    """Per-spectrum decoding priors from recorded placements.
+
+    For each ``src`` (``peak_file::scan_id``) return a closure mapping a
+    decode step to the consensus-column distribution at the spectrum's
+    recorded placement, or ``None`` if the spectrum was not placed. A
+    reverse decoder's step ``s`` maps to template column ``c1 - s``
+    (anchored at the read's C-terminus, fixed regardless of re-decoded
+    length); a forward decoder's to ``c0 + s``. Returns
+    ``(priors, n_placed)``.
+
+    Shared by :meth:`BorgonovoRunner.redecode` and
+    :meth:`BorgonovoRunner.redecode_profiles` so the two cannot drift.
+    """
+    priors: List[Optional[Callable[[int], Optional[np.ndarray]]]] = []
+    n_placed = 0
+    for src in srcs:
+        pl = assembly.placements.get(src)
+        if pl is None:
+            priors.append(None)
+            continue
+        tid, c0, c1 = pl
+        n_placed += 1
+        if reverse:
+            priors.append(
+                lambda step, tid=tid, c1=c1: assembly.column_prior(
+                    tid, c1 - step
+                )
+            )
+        else:
+            priors.append(
+                lambda step, tid=tid, c0=c0: assembly.column_prior(
+                    tid, c0 + step
+                )
+            )
+    return priors, n_placed
+
+
 def load_profiles(npz_paths: Sequence[str]) -> Tuple[List[Read], dict]:
     """Load one or more profile ``.npz`` files into a flat list of
     N→C-oriented :class:`Read` objects.
@@ -332,6 +394,16 @@ def load_profiles(npz_paths: Sequence[str]) -> Tuple[List[Read], dict]:
             if not np.array_equal(meta["vocab"], vocab):
                 raise ValueError(
                     f"vocab mismatch between profile files (first vs {path})"
+                )
+            if not np.allclose(meta["token_masses"], token_masses):
+                raise ValueError(
+                    "token_masses mismatch between profile files "
+                    f"(first vs {path})"
+                )
+            if str(meta["decoding_order"]) != str(order):
+                raise ValueError(
+                    "decoding_order mismatch between profile files "
+                    f"(first vs {path}): {meta['decoding_order']} vs {order}"
                 )
 
         flip = order == "C_to_N"
@@ -451,6 +523,38 @@ def best_align(
     return b - pad, float(frac[b]), int(ovl[b])
 
 
+@_njit(cache=True)
+def _gapped_align_fill(read_int, tslice, gap):
+    """Fitting-alignment DP fill for :func:`gapped_align` (numba-jitted when
+    available). Returns ``dp`` and the backtrack ``bt`` (0 diag, 1 ins,
+    2 del); the caller backtracks."""
+    m = read_int.shape[0]
+    L = tslice.shape[0]
+    dp = np.zeros((m + 1, L + 1))
+    bt = np.zeros((m + 1, L + 1), np.int8)
+    for i in range(1, m + 1):
+        dp[i, 0] = dp[i - 1, 0] + gap
+        bt[i, 0] = 1
+        ri = read_int[i - 1]
+        for j in range(1, L + 1):
+            tc = tslice[j - 1]
+            sc = 1.0 if (tc >= 0 and tc == ri) else 0.0
+            diag = dp[i - 1, j - 1] + sc
+            up = dp[i - 1, j] + gap
+            left = dp[i, j - 1] + gap
+            best = diag
+            b = 0
+            if up > best:
+                best = up
+                b = 1
+            if left > best:
+                best = left
+                b = 2
+            dp[i, j] = best
+            bt[i, j] = b
+    return dp, bt
+
+
 def gapped_align(cons_int, read_int, anchor, band, min_overlap):
     """Banded fitting alignment of a read onto a template consensus,
     around the ungapped ``anchor`` offset (template column of read[0]),
@@ -473,28 +577,10 @@ def gapped_align(cons_int, read_int, anchor, band, min_overlap):
     if hi - lo < 1:
         return None
     tslice = cons_int[lo:hi]
-    L = tslice.size
     gap = -1.0
-    dp = np.zeros((m + 1, L + 1), dtype=np.float64)
-    bt = np.zeros((m + 1, L + 1), dtype=np.int8)  # 0 diag, 1 ins(up), 2 del
-    dp[0, :] = 0.0  # free start anywhere on the template (fitting)
-    for i in range(1, m + 1):
-        dp[i, 0] = dp[i - 1, 0] + gap
-        bt[i, 0] = 1
-        ri = read_int[i - 1]
-        for j in range(1, L + 1):
-            tc = tslice[j - 1]
-            sc = 1.0 if (tc >= 0 and tc == ri) else 0.0
-            diag = dp[i - 1, j - 1] + sc
-            up = dp[i - 1, j] + gap
-            left = dp[i, j - 1] + gap
-            best, b = diag, 0
-            if up > best:
-                best, b = up, 1
-            if left > best:
-                best, b = left, 2
-            dp[i, j] = best
-            bt[i, j] = b
+    dp, bt = _gapped_align_fill(
+        np.ascontiguousarray(read_int), np.ascontiguousarray(tslice), gap
+    )
     j = int(np.argmax(dp[m, :]))  # read fully consumed, free end on template
     i = m
     pairs = []
@@ -515,7 +601,90 @@ def gapped_align(cons_int, read_int, anchor, band, min_overlap):
     overlap = len(pairs)
     if overlap < min_overlap:
         return None
+    # pairs accumulate C->N during backtracking; return N->C to match
+    # mass_align (add_mapping consumes them order-independently either way).
+    pairs.reverse()
     return pairs, overlap, matches / overlap
+
+
+@_njit(cache=True)
+def _mass_align_fill(read_int, tslice, tvalid, rpc, tpc, d0, band, kmax, tol):
+    """Banded fitting-alignment DP fill for :func:`mass_align` (the hot
+    loop, numba-jitted when available). Returns the score matrix ``dp`` and
+    the backtrack matrices ``mv`` (1 diag, 2 ins, 3 del, 4 block) / ``ba`` /
+    ``bb``; the caller backtracks. Pure-numeric so it compiles under njit."""
+    m = read_int.shape[0]
+    L = tslice.shape[0]
+    neg = -1e9
+    gap = -1.0
+    dp = np.full((m + 1, L + 1), neg)
+    mv = np.zeros((m + 1, L + 1), np.int16)
+    ba = np.zeros((m + 1, L + 1), np.int16)
+    bb = np.zeros((m + 1, L + 1), np.int16)
+    j0 = d0 - band if d0 - band > 0 else 0
+    j1 = d0 + band if d0 + band < L else L
+    for j in range(j0, j1 + 1):
+        dp[0, j] = 0.0
+    for i in range(1, m + 1):
+        if dp[i - 1, 0] > neg:
+            dp[i, 0] = dp[i - 1, 0] + gap
+            mv[i, 0] = 2
+    for i in range(1, m + 1):
+        ri = read_int[i - 1]
+        jc = i + d0
+        jlo = jc - band if jc - band > 1 else 1
+        jhi = jc + band if jc + band < L else L
+        for j in range(jlo, jhi + 1):
+            best = neg
+            bm = 0
+            blk_a = 0
+            blk_b = 0
+            if dp[i - 1, j - 1] > neg:
+                hit = tvalid[j - 1] and tslice[j - 1] == ri
+                v = dp[i - 1, j - 1] + (1.0 if hit else 0.0)
+                if v > best:
+                    best = v
+                    bm = 1
+            if kmax > 1:
+                amax = i if i < kmax else kmax
+                for a in range(1, amax + 1):
+                    mc = rpc[i] - rpc[i - a]
+                    bmax = j if j < kmax else kmax
+                    for b in range(1, bmax + 1):
+                        if a == 1 and b == 1:
+                            continue
+                        if dp[i - a, j - b] <= neg:
+                            continue
+                        ok = True
+                        for jj in range(j - b, j):
+                            if not tvalid[jj]:
+                                ok = False
+                                break
+                        if not ok:
+                            continue
+                        if abs(mc - (tpc[j] - tpc[j - b])) <= tol:
+                            v = dp[i - a, j - b] + a
+                            if v > best:
+                                best = v
+                                bm = 4
+                                blk_a = a
+                                blk_b = b
+            if dp[i - 1, j] > neg:
+                v = dp[i - 1, j] + gap
+                if v > best:
+                    best = v
+                    bm = 2
+            if dp[i, j - 1] > neg:
+                v = dp[i, j - 1] + gap
+                if v > best:
+                    best = v
+                    bm = 3
+            dp[i, j] = best
+            mv[i, j] = bm
+            if bm == 4:
+                ba[i, j] = blk_a
+                bb[i, j] = blk_b
+    return dp, mv, ba, bb
 
 
 def mass_align(
@@ -574,74 +743,30 @@ def mass_align(
     rpc = np.concatenate([[0.0], np.cumsum(aa_mass[read_int])])
     tpc = np.concatenate([[0.0], np.cumsum(tmass)])
 
-    neg = -1e9
-    gap = -1.0
-    dp = [[neg] * (L + 1) for _ in range(m + 1)]
-    mv = [[0] * (L + 1) for _ in range(m + 1)]  # 1 diag,2 ins,3 del,4 block
-    ba = [[0] * (L + 1) for _ in range(m + 1)]
-    bb = [[0] * (L + 1) for _ in range(m + 1)]
-    # Free start: read[0] may begin anywhere within the band of the
-    # diagonal at no cost (fitting alignment).
-    for j in range(max(0, d0 - band), min(L, d0 + band) + 1):
-        dp[0][j] = 0.0
-    # Leading read residues left of the template are insertions.
-    for i in range(1, m + 1):
-        if dp[i - 1][0] > neg:
-            dp[i][0] = dp[i - 1][0] + gap
-            mv[i][0] = 2
-    for i in range(1, m + 1):
-        ri = int(read_int[i - 1])
-        jc = i + d0
-        for j in range(max(1, jc - band), min(L, jc + band) + 1):
-            best, bm, blk_a, blk_b = neg, 0, 0, 0
-            # diagonal match / substitution (always a voting pair)
-            if dp[i - 1][j - 1] > neg:
-                hit = tvalid[j - 1] and int(tslice[j - 1]) == ri
-                v = dp[i - 1][j - 1] + (1.0 if hit else 0.0)
-                if v > best:
-                    best, bm = v, 1
-            # equal-mass (isobaric) block re-anchor (no voting pair)
-            if kmax > 1:
-                for a in range(1, min(i, kmax) + 1):
-                    mc = rpc[i] - rpc[i - a]
-                    for b in range(1, min(j, kmax) + 1):
-                        if a == 1 and b == 1:
-                            continue
-                        if dp[i - a][j - b] <= neg:
-                            continue
-                        if not bool(tvalid[j - b : j].all()):
-                            continue
-                        if abs(mc - (tpc[j] - tpc[j - b])) <= tol:
-                            v = dp[i - a][j - b] + a
-                            if v > best:
-                                best, bm, blk_a, blk_b = v, 4, a, b
-            # insertion (read residue with no template column)
-            if dp[i - 1][j] > neg:
-                v = dp[i - 1][j] + gap
-                if v > best:
-                    best, bm = v, 2
-            # deletion (template column skipped)
-            if dp[i][j - 1] > neg:
-                v = dp[i][j - 1] + gap
-                if v > best:
-                    best, bm = v, 3
-            dp[i][j] = best
-            mv[i][j] = bm
-            if bm == 4:
-                ba[i][j], bb[i][j] = blk_a, blk_b
+    dp, mv, ba, bb = _mass_align_fill(
+        np.ascontiguousarray(read_int),
+        np.ascontiguousarray(tslice),
+        tvalid,
+        rpc,
+        tpc,
+        int(d0),
+        int(band),
+        int(kmax),
+        float(tol),
+    )
 
     # Free end: the read is fully consumed; the alignment may finish at any
     # template column.
-    jstar, bestend = 0, neg
+    jstar, bestend = 0, -1e9
     for j in range(L + 1):
-        if dp[m][j] > bestend:
-            bestend, jstar = dp[m][j], j
+        if dp[m, j] > bestend:
+            bestend, jstar = dp[m, j], j
     i, j = m, jstar
     pairs: List[Tuple[int, int]] = []
     aligned = 0
     credit = 0.0
     while i > 0 and j > 0:
-        code = mv[i][j]
+        code = mv[i, j]
         if code == 1:  # diagonal
             col = lo + (j - 1)
             pairs.append((i - 1, col))
@@ -651,7 +776,7 @@ def mass_align(
             i -= 1
             j -= 1
         elif code == 4:  # isobaric block: credited, abstains from voting
-            a, b = ba[i][j], bb[i][j]
+            a, b = int(ba[i, j]), int(bb[i, j])
             aligned += a
             credit += a
             i -= a
@@ -664,6 +789,8 @@ def mass_align(
             break
     if aligned < min_overlap:
         return None
+    # pairs accumulate C->N during backtracking; return N->C to match
+    # gapped_align (add_mapping consumes them order-independently either way).
     pairs.reverse()
     return pairs, aligned, credit / aligned
 
