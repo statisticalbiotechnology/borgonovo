@@ -90,6 +90,10 @@ except Exception:  # pragma: no cover - exercised only without numba
 
 # Mass-closure ppm for selecting the clean scaffold reads.
 DEFAULT_CLOSURE_PPM = 50.0
+# Da window for the precursor-minus-ladder terminal-group offset search
+# (water ~18 plus adduct/charge-carrier headroom). A read with a terminal
+# modification outside this range is excluded from the densest-bin estimate.
+CLOSURE_OFFSET_WINDOW = (-5.0, 60.0)
 # Cleanest reads (by mean top-token probability) used to build the
 # scaffold. A few thousand is plenty to lay down every framework region
 # at depth; the rest are recruited afterwards.
@@ -178,32 +182,19 @@ def _is_low_complexity(seq: str) -> bool:
 class Read:
     """One spectrum's first-pass profile, oriented N→C.
 
-    Two cumulative-mass ladders are carried:
-
-    * ``cum_mass`` — **observed** residue masses (PTMs baked in). Used
-      only by the mass-closure test, which compares against the
-      genuinely-modified precursor.
-    * ``cum_mass_canon`` — **canonical** base-residue masses (PTMs
-      stripped; see :func:`canonical_token_masses`). Kept for parity and
-      diagnostics. Defaults to ``None``, in which case :attr:`ladder`
-      falls back to ``cum_mass``.
+    ``cum_mass`` is the **observed** cumulative residue mass (PTMs baked
+    in); the mass-closure test compares it against the genuinely-modified
+    precursor, so observed-vs-observed is the right comparison.
     """
 
     profile: np.ndarray  # (L, vocab) softmax probabilities, N→C
     cum_mass: np.ndarray  # (L+1,) observed cumulative residue mass, N→C
     precursor_mass: float  # measured neutral mass for this read
     src: str  # peak_file::scan_id
-    cum_mass_canon: Optional[np.ndarray] = None  # (L+1,) canonical, N→C
 
     @property
     def length(self) -> int:
         return self.profile.shape[0]
-
-    @property
-    def ladder(self) -> np.ndarray:
-        if self.cum_mass_canon is None:
-            return self.cum_mass
-        return self.cum_mass_canon
 
 
 @dataclass
@@ -229,6 +220,13 @@ class Assembly:
     token_masses: np.ndarray  # (V,) observed monoisotopic masses
     decoding_order: str  # "C_to_N" or "N_to_C"
     placements: Dict[str, Tuple[int, int, int]] = field(default_factory=dict)
+    # Lazy per-template column-normalised prior cache: dist[tid] row-summed
+    # to 1.0, computed once and reused across the many (spectrum, step)
+    # ``column_prior`` calls a re-decode makes (the dist is fixed once an
+    # Assembly is loaded). Excluded from repr/equality/serialisation.
+    _prior_cache: Dict[int, np.ndarray] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     @property
     def n_templates(self) -> int:
@@ -278,42 +276,19 @@ class Assembly:
         d = self.dist[tid]
         if col < 0 or col >= d.shape[0] or self.depth[tid][col] < min_depth:
             return None
-        s = d[col].sum()
-        if s <= 0:
+        norm = self._prior_cache.get(tid)
+        if norm is None:
+            s = d.sum(axis=1, keepdims=True)
+            norm = np.divide(
+                d, s, out=np.zeros_like(d, dtype=np.float32), where=s > 0
+            )
+            self._prior_cache[tid] = norm
+        row = norm[col]
+        # ``where=s > 0`` leaves an all-zero row for empty columns; those are
+        # already excluded by the depth gate above, but guard anyway.
+        if not row.any():
             return None
-        return (d[col] / s).astype(np.float32)
-
-
-# ---------------------------------------------------------------------------
-# Canonical (unmodified) residue masses (closure ladder).
-# ---------------------------------------------------------------------------
-
-
-def canonical_token_masses(
-    vocab: Sequence, token_masses: np.ndarray
-) -> np.ndarray:
-    """Map each token to its **unmodified base-residue** monoisotopic
-    mass.
-
-    A residue-level modification (``M[Oxidation]``, ``N[Deamidated]``,
-    ``C[Carbamidomethyl]`` when a bare ``C`` exists) is stripped to its
-    base-residue mass so PTM-variant reads of the same backbone are not
-    forced apart. Tokens with no uppercase base letter (N-term mods, stop,
-    pad) keep their observed mass.
-    """
-    token_masses = np.asarray(token_masses, dtype=np.float64)
-    base_mass: Dict[str, float] = {}
-    for tok, m in zip(vocab, token_masses):
-        s = str(tok)
-        if len(s) == 1 and s.isalpha() and s.isupper():
-            base_mass[s] = float(m)
-
-    canon = token_masses.copy()
-    for k, tok in enumerate(vocab):
-        s = str(tok)
-        if s and s[0].isalpha() and s[0].isupper():
-            canon[k] = base_mass.get(s[0], float(token_masses[k]))
-    return canon
+        return row
 
 
 # ---------------------------------------------------------------------------
@@ -382,13 +357,10 @@ def load_profiles(npz_paths: Sequence[str]) -> Tuple[List[Read], dict]:
         scan_ids = d["scan_id"]
         precursor_mass = d["precursor_mass"].astype(np.float64)
 
-        canon_masses = canonical_token_masses(vocab, token_masses)
-
         if not meta:
             meta = dict(
                 vocab=vocab,
                 token_masses=token_masses,
-                canon_masses=canon_masses,
                 stop_int=stop_int,
                 decoding_order=order,
             )
@@ -420,13 +392,10 @@ def load_profiles(npz_paths: Sequence[str]) -> Tuple[List[Read], dict]:
             argmax_tokens = prof.argmax(axis=1)
             step_masses = token_masses[argmax_tokens]
             cum = np.concatenate([[0.0], np.cumsum(step_masses)])
-            canon_step = canon_masses[argmax_tokens]
-            cum_canon = np.concatenate([[0.0], np.cumsum(canon_step)])
             reads.append(
                 Read(
                     profile=prof.astype(np.float32),
                     cum_mass=cum,
-                    cum_mass_canon=cum_canon,
                     precursor_mass=float(precursor_mass[i]),
                     src=f"{peak_files[i]}::{scan_ids[i]}",
                 )
@@ -462,7 +431,7 @@ def filter_by_closure(
     prec = np.array([r.precursor_mass for r in reads])
     diff = prec - ladder
 
-    lo, hi = -5.0, 60.0
+    lo, hi = CLOSURE_OFFSET_WINDOW
     sel = diff[(diff >= lo) & (diff <= hi)]
     if sel.size == 0:
         offset = float(np.median(diff))
@@ -525,91 +494,23 @@ def best_align(
     return b - pad, float(frac[b]), int(ovl[b])
 
 
-@_njit(cache=True)
-def _gapped_align_fill(read_int, tslice, gap):
-    """Fitting-alignment DP fill for :func:`gapped_align` (numba-jitted when
-    available). Returns ``dp`` and the backtrack ``bt`` (0 diag, 1 ins,
-    2 del); the caller backtracks."""
-    m = read_int.shape[0]
-    L = tslice.shape[0]
-    dp = np.zeros((m + 1, L + 1))
-    bt = np.zeros((m + 1, L + 1), np.int8)
-    for i in range(1, m + 1):
-        dp[i, 0] = dp[i - 1, 0] + gap
-        bt[i, 0] = 1
-        ri = read_int[i - 1]
-        for j in range(1, L + 1):
-            tc = tslice[j - 1]
-            sc = 1.0 if (tc >= 0 and tc == ri) else 0.0
-            diag = dp[i - 1, j - 1] + sc
-            up = dp[i - 1, j] + gap
-            left = dp[i, j - 1] + gap
-            best = diag
-            b = 0
-            if up > best:
-                best = up
-                b = 1
-            if left > best:
-                best = left
-                b = 2
-            dp[i, j] = best
-            bt[i, j] = b
-    return dp, bt
-
-
 def gapped_align(cons_int, read_int, anchor, band, min_overlap):
-    """Banded fitting alignment of a read onto a template consensus,
-    around the ungapped ``anchor`` offset (template column of read[0]),
-    allowing internal indels within ``band`` residues.
+    """Banded gapped alignment of a read onto a template consensus, around
+    the ungapped ``anchor`` offset (template column of read[0]), absorbing
+    internal indels within ``band`` residues instead of frame-shifting the
+    rest of the read.
 
-    Unlike :func:`best_align` this absorbs an insertion/deletion (e.g. a
-    near-isobaric GG↔N or a homopolymer length slip) instead of
-    frame-shifting the rest of the read. Returns
-    ``(pairs, overlap, identity)`` where ``pairs`` is a list of
-    ``(read_idx, template_col)`` for the aligned (match/mismatch)
-    positions — insertions/deletions are not voted — or ``None`` if the
-    overlap is below ``min_overlap``.
+    This is now a thin alias for :func:`mass_align` with the equal-mass
+    block move disabled (``kmax=1``): with no isobaric block, ``mass_align``
+    reduces to exactly the diagonal/insertion/deletion fitting alignment
+    that the standalone gapped DP performed, so the two were a duplicated
+    banded DP. The dedicated ``_gapped_align_fill`` core was removed in
+    favour of the single ``_mass_align_fill``; ``--gapped`` keeps working
+    via this alias (it is the isobaric-agnostic special case of
+    ``--mass-aware``, which abstains at — rather than mis-votes — equal-mass
+    sites). Returns ``(pairs, overlap, identity)`` or ``None``.
     """
-    m = read_int.size
-    n = cons_int.size
-    if m == 0 or n == 0:
-        return None
-    lo = max(0, anchor - band)
-    hi = min(n, anchor + m + band)
-    if hi - lo < 1:
-        return None
-    tslice = cons_int[lo:hi]
-    gap = -1.0
-    # NB: the inner DP spans the full anchor-band slice (not re-banded per
-    # row like mass_align's), so it absorbs larger drift but is looser and
-    # costlier — the source of gapped's higher recall yet lower precision.
-    dp, bt = _gapped_align_fill(
-        np.ascontiguousarray(read_int), np.ascontiguousarray(tslice), gap
-    )
-    j = int(np.argmax(dp[m, :]))  # read fully consumed, free end on template
-    i = m
-    pairs = []
-    matches = 0
-    while i > 0 and j > 0:
-        b = bt[i, j]
-        if b == 0:
-            col = lo + (j - 1)
-            pairs.append((i - 1, col))
-            if tslice[j - 1] >= 0 and tslice[j - 1] == read_int[i - 1]:
-                matches += 1
-            i -= 1
-            j -= 1
-        elif b == 1:
-            i -= 1  # insertion in read (no template column)
-        else:
-            j -= 1  # deletion (template column skipped)
-    overlap = len(pairs)
-    if overlap < min_overlap:
-        return None
-    # pairs accumulate C->N during backtracking; return N->C to match
-    # mass_align (add_mapping consumes them order-independently either way).
-    pairs.reverse()
-    return pairs, overlap, matches / overlap
+    return mass_align(cons_int, read_int, anchor, band, min_overlap, kmax=1)
 
 
 @_njit(cache=True)
@@ -698,7 +599,7 @@ def mass_align(
     anchor,
     band,
     min_overlap,
-    aa_mass,
+    aa_mass=None,
     kmax=RECRUIT_KMAX,
     tol=RECRUIT_TOL,
 ):
@@ -744,9 +645,16 @@ def mass_align(
     d0 = anchor - lo  # slice column where read[0] sits on the diagonal
 
     tvalid = tslice >= 0
-    tmass = np.where(tvalid, aa_mass[np.clip(tslice, 0, None)], 0.0)
-    rpc = np.concatenate([[0.0], np.cumsum(aa_mass[read_int])])
-    tpc = np.concatenate([[0.0], np.cumsum(tmass)])
+    if kmax > 1:
+        # Cumulative base masses feed only the equal-mass block move; with
+        # the block disabled (kmax=1, the gapped alias) they are unused, so
+        # skip the precompute and require no ``aa_mass``.
+        tmass = np.where(tvalid, aa_mass[np.clip(tslice, 0, None)], 0.0)
+        rpc = np.concatenate([[0.0], np.cumsum(aa_mass[read_int])])
+        tpc = np.concatenate([[0.0], np.cumsum(tmass)])
+    else:
+        rpc = np.zeros(m + 1)
+        tpc = np.zeros(L + 1)
 
     dp, mv, ba, bb = _mass_align_fill(
         np.ascontiguousarray(read_int),
@@ -1139,23 +1047,25 @@ class _TemplateStore:
         frame-shifting; voting is column-mapped and never extends."""
         if self.mass_aware or self.gapped:
             best = None  # (tid, pairs, identity)
-            for tid in self.candidates(bint):
+            # gapped == mass-aware with the isobaric block disabled (kmax=1);
+            # one banded aligner now serves both, at their respective bands.
+            if self.mass_aware:
+                band, kmax = MASS_BAND, RECRUIT_KMAX
+            else:
+                band, kmax = GAP_BAND, 1
+            for tid in sorted(self.candidates(bint)):  # stable tie-breaking
                 ung = best_align(self.cons[tid], bint, MIN_OVERLAP)
                 if ung is None:
                     continue
-                if self.mass_aware:
-                    g = mass_align(
-                        self.cons[tid],
-                        bint,
-                        ung[0],
-                        MASS_BAND,
-                        MIN_OVERLAP,
-                        self.aa_mass,
-                    )
-                else:
-                    g = gapped_align(
-                        self.cons[tid], bint, ung[0], GAP_BAND, MIN_OVERLAP
-                    )
+                g = mass_align(
+                    self.cons[tid],
+                    bint,
+                    ung[0],
+                    band,
+                    MIN_OVERLAP,
+                    self.aa_mass,
+                    kmax=kmax,
+                )
                 if g is None:
                     continue
                 pairs, _ovl, idn = g
@@ -1170,7 +1080,7 @@ class _TemplateStore:
             return None
 
         best = (-1, 0, -1.0)
-        for tid in self.candidates(bint):
+        for tid in sorted(self.candidates(bint)):  # stable tie-breaking
             r = best_align(self.cons[tid], bint, MIN_OVERLAP)
             if r and r[1] > best[2]:
                 best = (tid, r[0], r[1])

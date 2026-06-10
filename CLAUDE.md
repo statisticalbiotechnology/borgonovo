@@ -84,8 +84,10 @@ driven by a pluggable **backend** (default casanovo).
 - `build_assembly(reads, meta, closure_ppm=50, gapped=False,
   mass_aware=False, ...)`, `assembly_sequences(assembly,
   min_depth_frac=0.0)`, `save_assembly` / `load_assembly`, `best_align`
-  (ungapped) / `gapped_align` (banded) / `mass_align` (banded +
-  isobaric-block re-anchor, votes only single diagonals),
+  (ungapped) / `mass_align` (banded + isobaric-block re-anchor, votes only
+  single diagonals) / `gapped_align` (now a thin alias for
+  `mass_align(kmax=1)` — the isobaric-block move disabled; the dedicated
+  `_gapped_align_fill` DP was removed, both share `_mass_align_fill`),
   `mass_block_accuracy(contig, references)` → `(aa_id, mass_acc)`.
 
 ### Mass-aware accuracy: the local-reanchoring idea (design note)
@@ -157,7 +159,15 @@ split into precision vs recall:
 |---|---|---|---|---|---|---|---|
 | ungapped (default) | 22 138 | 241 | 0.792 | 0.845 | 0.934 | 99.5 | 18 s |
 | **mass-aware (band 8)** | 23 227 | 273 | **0.805** | **0.881** | **0.944** | 97.2 | 39 s* |
-| gapped | 26 905 | 301 | 0.802 | 0.859 | 0.929 | 97.2 | 319 s |
+| gapped (pre-collapse) | 26 905 | 301 | 0.802 | 0.859 | 0.929 | 97.2 | 319 s |
+
+> NOTE (collapse): `gapped_align` is now `mass_align(kmax=1)` at
+> `GAP_BAND=4` — the dedicated unbanded-within-slice DP was removed. The
+> gapped row above is the *old* loose DP; the new per-row-banded gapped is
+> tighter (places fewer reads) and far cheaper (no 319 s slice DP), so its
+> recall/depth edge over mass-aware no longer holds. Re-benchmark `--gapped`
+> on aeserv22a if those numbers are needed; mass-aware remains the
+> recommended recruit either way.
 
 Mass-aware (the baked-in `MASS_BAND=8`) wins **every identity metric** — it
 abstains at ambiguous sites rather than mis-vote them — at coverage equal
@@ -170,8 +180,9 @@ sequence; the differences are purely frame-shift/mis-vote artifacts the
 fixed-window metric sees and the fair metric forgives. Consistent with the
 predicted ceiling (isobaric ambiguity ~1%; the ~7% residual is correlated
 model error, not tokenisation), so the gain is real but modest: pruned
-fixed-window 0.845→0.881 (+3.6 pt), best of any recruit. The banded DPs
-(`_mass_align_fill`/`_gapped_align_fill`) are now numba-jitted (optional
+fixed-window 0.845→0.881 (+3.6 pt), best of any recruit. The banded DP
+(`_mass_align_fill`, the single core now shared by both `mass_align` and
+the `gapped_align`=`kmax=1` alias) is numba-jitted (optional
 `pip install .[speed]`; plain-Python fallback keeps the numpy-only tests
 working), which cut the full mass-aware assemble from 476 s to **39 s** —
 ~2x the ungapped recruit (was ~26x), making it viable as a default.

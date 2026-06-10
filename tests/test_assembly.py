@@ -51,7 +51,6 @@ def _make_read(seq, *, conf=0.9, src="r"):
     return Read(
         profile=P,
         cum_mass=cum,
-        cum_mass_canon=cum,
         precursor_mass=float(cum[-1]),
         src=src,
     )
@@ -120,6 +119,24 @@ def test_column_prior_points_at_consensus_residue():
     assert assembly.column_prior(0, 10_000) is None
 
 
+def test_column_prior_cache_matches_naive_normalization():
+    # The memoized per-template normalisation must equal a fresh
+    # column-by-column normalisation, and stay consistent across repeated
+    # calls (the cache is filled on first access).
+    reads = _tiling_reads()
+    assembly = build_assembly(reads, _meta(), min_template_reads=1)
+    d = assembly.dist[0]
+    for col in range(d.shape[0]):
+        cached = assembly.column_prior(0, col)
+        s = float(d[col].sum())
+        if assembly.depth[0][col] < 2 or s <= 0:
+            assert cached is None
+            continue
+        naive = (d[col] / s).astype(np.float32)
+        assert np.allclose(cached, naive, atol=1e-6)
+        assert np.allclose(assembly.column_prior(0, col), naive, atol=1e-6)
+
+
 def test_save_load_roundtrip(tmp_path):
     reads = _tiling_reads()
     assembly = build_assembly(reads, _meta(), min_template_reads=1)
@@ -163,7 +180,6 @@ def _open_read(seq, *, extra_mass, src):
     return Read(
         profile=r.profile,
         cum_mass=r.cum_mass,
-        cum_mass_canon=r.cum_mass_canon,
         precursor_mass=r.precursor_mass + extra_mass,
         src=src,
     )
