@@ -83,7 +83,9 @@ except Exception:  # pragma: no cover - exercised only without numba
 
 
 # ---------------------------------------------------------------------------
-# Tunables — all expressible as CLI flags / config in callers.
+# Tunables. The main ones (closure_ppm, prune_frac, gapped, mass_aware)
+# are exposed as `borgonovo assemble` CLI flags; the rest are module
+# constants tuned here (see CLAUDE.md for the MASS_BAND/band sweeps).
 # ---------------------------------------------------------------------------
 
 # Mass-closure ppm for selecting the clean scaffold reads.
@@ -578,6 +580,9 @@ def gapped_align(cons_int, read_int, anchor, band, min_overlap):
         return None
     tslice = cons_int[lo:hi]
     gap = -1.0
+    # NB: the inner DP spans the full anchor-band slice (not re-banded per
+    # row like mass_align's), so it absorbs larger drift but is looser and
+    # costlier — the source of gapped's higher recall yet lower precision.
     dp, bt = _gapped_align_fill(
         np.ascontiguousarray(read_int), np.ascontiguousarray(tslice), gap
     )

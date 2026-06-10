@@ -245,8 +245,11 @@ Reference-free on trastuzumab/Herceptin (reference used only to score):
   identity: fixed-window 0.79 → 0.845 with `--prune-frac 0.4` (LC coverage
   90→99.5%). A *fair* banded, indel-absorbing score (`mass_block_accuracy`)
   puts true identity at **~0.92**; mass-isobaric ambiguity (Q≡GA, GG≡N) is
-  only **~1%** — the ~7% residual is correlated model miscalls (e.g.
-  Carbamidomethyl-C → A), not alignment/tokenisation.
+  only **~1%** — the ~7% residual is correlated model miscalls (majority-
+  wrong positions, beyond consensus), spread across residue pairs (mostly
+  small/low-mass S/G/A/T swaps); Cam-C→A is the single most frequent at
+  only ~3% of errors, though Cam-C is the hardest residue (correct 16/39).
+  Not alignment/tokenisation. [`/tmp/confusion.py` on aeserv22a]
 - **Mass-aware recruit** (`--mass-aware`, the local-reanchoring idea moved
   from scoring into placement; see its subsection above): lifts pruned
   fixed-window identity **0.845 → 0.881** and pruned mass-AA 0.934 → 0.944

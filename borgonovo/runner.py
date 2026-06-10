@@ -33,18 +33,61 @@ from .decode import (
 logger = logging.getLogger("borgonovo")
 
 
+def _batch_file_scan(batch):
+    """``(peak_file, scan_id)`` string lists for a batch. The single place
+    these are stringified, so the ``.npz`` schema and the placement keys
+    built from them stay byte-identical across stages."""
+    files = [str(f) for f in batch["peak_file"]]
+    scans = [
+        str(s.item() if torch.is_tensor(s) else s) for s in batch["scan_id"]
+    ]
+    return files, scans
+
+
 def _batch_srcs(batch) -> list:
     """``peak_file::scan_id`` placement keys for a prediction batch."""
-    files = list(batch["peak_file"])
-    scans = list(batch["scan_id"])
-    return [
-        "%s::%s"
-        % (
-            str(files[i]),
-            str(scans[i].item() if torch.is_tensor(scans[i]) else scans[i]),
-        )
-        for i in range(len(files))
-    ]
+    files, scans = _batch_file_scan(batch)
+    return ["%s::%s" % (f, s) for f, s in zip(files, scans)]
+
+
+def _write_profiles(
+    path,
+    profiles,
+    lengths,
+    peak_files,
+    scan_ids,
+    precursor_mz,
+    precursor_charge,
+    precursor_mass,
+    model,
+):
+    """Serialize per-spectrum profiles + precursor/vocab metadata to the
+    ``profile`` ``.npz`` schema (documented in :mod:`borgonovo.backends`).
+    The single authoritative writer, shared by :meth:`BorgonovoRunner.profile`
+    and :meth:`BorgonovoRunner.redecode_profiles`."""
+    vocab_tokens = [""] * model.vocab_size
+    for tok, idx in model.tokenizer.index.items():
+        if 0 <= idx < model.vocab_size:
+            vocab_tokens[idx] = tok
+    concat = (
+        np.concatenate(profiles, axis=0).astype(np.float32)
+        if profiles
+        else np.zeros((0, model.vocab_size), dtype=np.float32)
+    )
+    np.savez_compressed(
+        path,
+        profiles_concat=concat,
+        lengths=np.asarray(lengths, dtype=np.int32),
+        peak_file=np.asarray(peak_files),
+        scan_id=np.asarray(scan_ids),
+        precursor_mz=np.asarray(precursor_mz, dtype=np.float64),
+        precursor_charge=np.asarray(precursor_charge, dtype=np.int32),
+        precursor_mass=np.asarray(precursor_mass, dtype=np.float64),
+        token_masses=model.token_masses.cpu().numpy(),
+        vocab_tokens=np.asarray(vocab_tokens),
+        stop_int=np.int32(model.stop_token),
+        decoding_order=("C_to_N" if model.tokenizer.reverse else "N_to_C"),
+    )
 
 
 class BorgonovoRunner(ModelRunner):
@@ -113,44 +156,26 @@ class BorgonovoRunner(ModelRunner):
                     precursors.to(device),
                 )
                 pre = precursors.cpu().numpy()
-                files = list(batch["peak_file"])
-                scans = list(batch["scan_id"])
+                files, scans = _batch_file_scan(batch)
                 for i, prof in enumerate(batch_profiles):
                     profiles.append(prof.astype(np.float32))
                     lengths.append(prof.shape[0])
-                    peak_files.append(str(files[i]))
-                    scan = scans[i]
-                    scan_ids.append(
-                        str(scan.item() if torch.is_tensor(scan) else scan)
-                    )
+                    peak_files.append(files[i])
+                    scan_ids.append(scans[i])
                     precursor_mass.append(float(pre[i, 0]))
                     precursor_charge.append(int(pre[i, 1]))
                     precursor_mz.append(float(pre[i, 2]))
 
-        vocab_tokens = [""] * model.vocab_size
-        for tok, idx in model.tokenizer.index.items():
-            if 0 <= idx < model.vocab_size:
-                vocab_tokens[idx] = tok
-
-        profiles_concat = (
-            np.concatenate(profiles, axis=0)
-            if profiles
-            else np.zeros((0, model.vocab_size), dtype=np.float32)
-        )
-
-        np.savez_compressed(
+        _write_profiles(
             profile_path,
-            profiles_concat=profiles_concat,
-            lengths=np.asarray(lengths, dtype=np.int32),
-            peak_file=np.asarray(peak_files),
-            scan_id=np.asarray(scan_ids),
-            precursor_mz=np.asarray(precursor_mz, dtype=np.float64),
-            precursor_charge=np.asarray(precursor_charge, dtype=np.int32),
-            precursor_mass=np.asarray(precursor_mass, dtype=np.float64),
-            token_masses=model.token_masses.cpu().numpy(),
-            vocab_tokens=np.asarray(vocab_tokens),
-            stop_int=np.int32(model.stop_token),
-            decoding_order=("C_to_N" if model.tokenizer.reverse else "N_to_C"),
+            profiles,
+            lengths,
+            peak_files,
+            scan_ids,
+            precursor_mz,
+            precursor_charge,
+            precursor_mass,
+            model,
         )
         logger.info(
             "Wrote %d spectrum profiles to %s", len(lengths), profile_path
@@ -256,8 +281,7 @@ class BorgonovoRunner(ModelRunner):
                 )
                 n_total += len(srcs)
                 n_placed += placed
-                files = list(batch["peak_file"])
-                scans = list(batch["scan_id"])
+                files, scans = _batch_file_scan(batch)
 
                 results = decode_with_priors(
                     model,
@@ -284,15 +308,9 @@ class BorgonovoRunner(ModelRunner):
                     pep_score = (
                         float(np.mean(aa_scores)) if aa_scores.size else 0.0
                     )
-                    scan = scans[i]
                     spec_match = psm.PepSpecMatch(
                         sequence=seq,
-                        spectrum_id=(
-                            str(files[i]),
-                            str(
-                                scan.item() if torch.is_tensor(scan) else scan
-                            ),
-                        ),
+                        spectrum_id=(files[i], scans[i]),
                         peptide_score=pep_score,
                         charge=int(charges[i]),
                         calc_mz=float("nan"),
@@ -360,8 +378,7 @@ class BorgonovoRunner(ModelRunner):
         with torch.no_grad():
             for batch in self.loaders.predict_dataloader():
                 mzs, ints, precursors, _ = model._process_batch(batch)
-                files = list(batch["peak_file"])
-                scans = list(batch["scan_id"])
+                files, scans = _batch_file_scan(batch)
                 srcs = _batch_srcs(batch)
                 priors, placed = build_batch_priors(
                     assembly, srcs, reverse_decoder
@@ -382,41 +399,23 @@ class BorgonovoRunner(ModelRunner):
                     m_profiles.append(mprof[i].astype(np.float32))
                     b_profiles.append(bprof[i].astype(np.float32))
                     lengths.append(mprof[i].shape[0])
-                    peak_files.append(str(files[i]))
-                    scan = scans[i]
-                    scan_ids.append(
-                        str(scan.item() if torch.is_tensor(scan) else scan)
-                    )
+                    peak_files.append(files[i])
+                    scan_ids.append(scans[i])
                     precursor_mass.append(float(pre[i, 0]))
                     precursor_charge.append(int(pre[i, 1]))
                     precursor_mz.append(float(pre[i, 2]))
 
-        vocab_tokens = [""] * model.vocab_size
-        for tok, idx in model.tokenizer.index.items():
-            if 0 <= idx < model.vocab_size:
-                vocab_tokens[idx] = tok
-        meta = dict(
-            lengths=np.asarray(lengths, dtype=np.int32),
-            peak_file=np.asarray(peak_files),
-            scan_id=np.asarray(scan_ids),
-            precursor_mz=np.asarray(precursor_mz, dtype=np.float64),
-            precursor_charge=np.asarray(precursor_charge, dtype=np.int32),
-            precursor_mass=np.asarray(precursor_mass, dtype=np.float64),
-            token_masses=model.token_masses.cpu().numpy(),
-            vocab_tokens=np.asarray(vocab_tokens),
-            stop_int=np.int32(model.stop_token),
-            decoding_order=("C_to_N" if model.tokenizer.reverse else "N_to_C"),
+        meta = (
+            lengths,
+            peak_files,
+            scan_ids,
+            precursor_mz,
+            precursor_charge,
+            precursor_mass,
+            model,
         )
-        for path, profs in (
-            (model_profile_path, m_profiles),
-            (blended_profile_path, b_profiles),
-        ):
-            concat = (
-                np.concatenate(profs, axis=0).astype(np.float32)
-                if profs
-                else np.zeros((0, model.vocab_size), dtype=np.float32)
-            )
-            np.savez_compressed(path, profiles_concat=concat, **meta)
+        _write_profiles(model_profile_path, m_profiles, *meta)
+        _write_profiles(blended_profile_path, b_profiles, *meta)
         logger.info(
             "redecode_profiles: %d/%d spectra placed; wrote %s, %s",
             n_placed,
