@@ -288,6 +288,10 @@ class Assembly:
         # already excluded by the depth gate above, but guard anyway.
         if not row.any():
             return None
+        # NB: this is a read-only view into the cached normalised matrix --
+        # callers must not mutate it (all current consumers only read it to
+        # form a fresh blend). The cache is valid because ``dist`` is fixed
+        # once an Assembly is loaded.
         return row
 
 

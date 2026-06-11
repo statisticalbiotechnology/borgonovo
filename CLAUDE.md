@@ -273,6 +273,19 @@ Reference-free on trastuzumab/Herceptin (reference used only to score):
   prior-changed spectra 0.611 → **0.786** (+0.175), 1715 improved / 146
   worsened, AA≥0.9 share 13.6→21.6%; 3437/8267 matched a placement. So the
   consensus prior **improves** per-spectrum accuracy where it acts.
+- **Held-out-protease leakage control** (closes the reviewer's caveat;
+  `/tmp/heldout_*.py` on aeserv22a, 2026-06-11): consensus built from the 8
+  **non-tryptic** proteases, tryptic reads placed against the *frozen*
+  consensus **without voting** (no tryptic spectrum touches the column that
+  primes it), then redecoded. The gain **survives and is marginally
+  larger**: all 4511 placed 0.614→0.729 (+0.115); the 2806 prior-changed
+  0.501→0.685 (**+0.185**), 2315 up / 195 down (~92% improve, same ratio as
+  in-sample); AA≥0.9 28.5→49.0%. Same scorer on the leaky all-9 baseline:
+  +0.153 on its 1955 changed (1628/146). ⇒ the redecode gain is **not**
+  self-priming leakage; cross-protease redundancy carries it. The
+  all-placed figure (not conditioned on the prior changing the output) also
+  escapes the changed-subset selection bias. Paper §"consensus prior"
+  updated from "described" to a reported result.
 - Prior reference-free attempts (mass-coordinate DAG, sequence/mass OLC +
   union-find) topped out at 0.14–0.41 — the bootstrap is the key idea.
 
