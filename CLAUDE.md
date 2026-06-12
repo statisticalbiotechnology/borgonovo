@@ -72,6 +72,7 @@ driven by a pluggable **backend** (default casanovo).
 | `borgonovo/runner.py` | `BorgonovoRunner(casanovo ModelRunner)` — `profile` / `assemble` (staticmethod, backend-free) / `redecode`; `from_cli` is the casanovo backend entry point. |
 | `borgonovo/backends.py` | backend registry + `resolve_backend` (`--backend` name or `module:Class`). |
 | `borgonovo/cli.py` | `borgonovo` CLI; reuses `casanovo.casanovo.{setup_model,_setup_output,_SharedParams,_SharedFileIOParams}`. |
+| `borgonovo/plotting.py` | reference-coverage track plots (`borgonovo-plot`): per-position correct/incorrect/uncovered bar + matching-PSM pileup for known-sequence benchmarks. **Standalone** — numpy + matplotlib (lazy) + the numpy-only `Assembly` loader, no casanovo, so it runs on a laptop. `coverage_tracks` (data, numpy-only) / `plot_reference_coverage` / `render_tracks`. `pip install .[plot]`. |
 | `pipeline/main.nf` | Nextflow comparison harness (baseline casanovo vs borgonovo redecode/bestpath; reports fixed-window, gapped-AA, and mass accuracy). |
 
 ### Key data structures (`assembly.py`)

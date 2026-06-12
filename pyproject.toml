@@ -24,9 +24,14 @@ dev = ["pytest", "black", "flake8"]
 # Optional JIT for the banded recruit DPs (mass_align/gapped_align); without
 # it they fall back to plain Python. ~12x faster end-to-end assembly with it.
 speed = ["numba"]
+# Reference-coverage track plots (borgonovo-plot). Needs only numpy +
+# matplotlib + the numpy-only Assembly loader — no casanovo, so it runs on a
+# laptop for manuscript figures.
+plot = ["matplotlib"]
 
 [project.scripts]
 borgonovo = "borgonovo.cli:main"
+borgonovo-plot = "borgonovo.plotting:main"
 
 [tool.setuptools.packages.find]
 include = ["borgonovo*"]

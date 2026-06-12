@@ -22,7 +22,7 @@ jobs:
         # test_backends.py resolves borgonovo.assembly:Assembly via a lazy
         # import path and never pulls in casanovo/torch, so it belongs in the
         # numpy-only job. test_decode.py self-skips (importorskip("torch")).
-        run: pytest tests/test_assembly.py tests/test_backends.py tests/test_decode.py -q
+        run: pytest tests/test_assembly.py tests/test_backends.py tests/test_decode.py tests/test_plotting.py -q
       - name: flake8
         run: flake8 --extend-ignore=E203 borgonovo/ tests/
       - name: black --check

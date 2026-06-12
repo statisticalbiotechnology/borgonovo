@@ -1,0 +1,735 @@
+"""Reference-coverage track plots for benchmark proteins (known sequence).
+
+For a benchmarking case where the true sequence is known, this renders, per
+protein:
+
+* a horizontal **reference bar** coloured per residue position as
+  *correct* (a covering consensus residue matches the reference),
+  *incorrect* (a covering residue disagrees), or *not covered*; and
+* the **matching PSMs** (the individual placed reads) stacked as thin lines
+  above the bar, a coverage pileup.
+
+It is deliberately standalone: it imports only numpy, matplotlib (lazily,
+inside the renderers) and the numpy-only :mod:`borgonovo.assembly` loader,
+so it runs anywhere — in particular on a laptop without casanovo/torch. The
+data half (:func:`coverage_tracks`) needs no matplotlib and is unit-tested
+on its own.
+
+Inputs are a consensus ``.npz`` (the :func:`borgonovo.assembly.build_assembly`
+output, which carries both the per-column consensus and the per-read
+placements) and a reference FASTA. Each consensus template is assigned to
+its best-matching reference by an ungapped best-window alignment on base
+residues (mods stripped, I/L folded) — the same convention used for the
+reported accuracy numbers — and only templates clearing ``--min-identity``
+are drawn, so contaminant/background contigs do not pollute a protein's
+track.
+
+CLI::
+
+    borgonovo-plot consensus.npz --reference refs.fasta --out cov.pdf
+    borgonovo-plot consensus.npz -r refs.fasta --protein P12345 --wrap 120 \\
+        --out p12345.png
+"""
+
+import argparse
+import logging
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .assembly import _base_residue, load_assembly
+
+logger = logging.getLogger("borgonovo")
+
+# Base residues with isoleucine folded onto leucine (mass-indistinguishable),
+# matching how identity is scored elsewhere in the package.
+_BASE_ALPHABET = "ACDEFGHKLMNPQRSTVWY"
+_A2I = {c: i for i, c in enumerate(_BASE_ALPHABET)}
+
+# Status codes for a reference position.
+UNCOVERED, CORRECT, INCORRECT = 0, 1, 2
+
+# Reference-bar palettes, keyed (correct, incorrect, not-covered). The Wes
+# Anderson-inspired ones are muted/pastel; "classic" is the original
+# traffic-light scheme. Override individual colours via the API `colors=`.
+PALETTES: Dict[str, Dict[int, str]] = {
+    # sage / terracotta / greige — Grand Budapest / Isle of Dogs feel
+    "grandbudapest": {
+        CORRECT: "#74A089",
+        INCORRECT: "#E07A5F",
+        UNCOVERED: "#D9CDB8",
+    },
+    # autumnal Cavalcanti: moss green / deep rust / oat
+    "cavalcanti": {
+        CORRECT: "#81A88D",
+        INCORRECT: "#972D15",
+        UNCOVERED: "#E4DBC0",
+    },
+    # The Life Aquatic: teal / burnt orange / sand
+    "zissou": {
+        CORRECT: "#78B7C5",
+        INCORRECT: "#EB5E28",
+        UNCOVERED: "#D7CEC0",
+    },
+    # Moonrise Kingdom: muted green / brick / cream
+    "moonrise": {
+        CORRECT: "#9CAF88",
+        INCORRECT: "#C44536",
+        UNCOVERED: "#E3D9C6",
+    },
+    "classic": {
+        CORRECT: "#4C9F70",
+        INCORRECT: "#D1495B",
+        UNCOVERED: "#DCDCDC",
+    },
+}
+DEFAULT_PALETTE = "zissou"
+DEFAULT_COLORS = PALETTES[DEFAULT_PALETTE]
+DEFAULT_PSM_COLOR = "#5B7FA6"  # muted blue
+
+
+def _fold(residue: str) -> str:
+    """Upper-case single residue with I folded to L; "" if not a residue."""
+    if not residue:
+        return ""
+    r = residue.upper()
+    return "L" if r == "I" else r
+
+
+def read_fasta(path: str) -> Dict[str, str]:
+    """Minimal FASTA reader → ``{record_id: sequence}`` (id = first token of
+    the header). Sequences are returned verbatim (folding happens later)."""
+    seqs: Dict[str, str] = {}
+    name: Optional[str] = None
+    buf: List[str] = []
+    with open(path) as fh:
+        for ln in fh:
+            ln = ln.rstrip()
+            if ln.startswith(">"):
+                if name is not None:
+                    seqs[name] = "".join(buf)
+                name = ln[1:].split()[0] if len(ln) > 1 else ""
+                buf = []
+            elif ln:
+                buf.append(ln)
+    if name is not None:
+        seqs[name] = "".join(buf)
+    return seqs
+
+
+@dataclass
+class ReferenceTrack:
+    """Per-reference coverage data, in reference coordinates (0-based)."""
+
+    name: str
+    ref_seq: str  # folded reference (upper-case, I→L)
+    status: np.ndarray  # (L,) int in {UNCOVERED, CORRECT, INCORRECT}
+    consensus: List[str]  # (L,) covering consensus residue, "" if uncovered
+    psms: List[Tuple[int, int, str]] = field(default_factory=list)
+    n_templates: int = 0
+
+    @property
+    def length(self) -> int:
+        return len(self.ref_seq)
+
+    @property
+    def covered(self) -> int:
+        return int(np.count_nonzero(self.status != UNCOVERED))
+
+    @property
+    def correct(self) -> int:
+        return int(np.count_nonzero(self.status == CORRECT))
+
+    @property
+    def covered_frac(self) -> float:
+        return self.covered / self.length if self.length else 0.0
+
+    @property
+    def correct_of_covered(self) -> float:
+        return self.correct / self.covered if self.covered else 0.0
+
+    def summary(self) -> str:
+        return (
+            f"{self.name}: {self.length} aa, "
+            f"{100 * self.covered_frac:.0f}% covered, "
+            f"{100 * self.correct_of_covered:.0f}% of covered correct, "
+            f"{len(self.psms)} reads"
+        )
+
+
+def _best_window(query: np.ndarray, ref: np.ndarray) -> Tuple[int, float]:
+    """Best ungapped start of ``query`` within ``ref`` (both int-encoded),
+    plus the match fraction there. ``(-1, -1.0)`` if ``query`` does not fit."""
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    n = query.size
+    if n == 0 or ref.size < n:
+        return -1, -1.0
+    windows = sliding_window_view(ref, n)
+    matches = (windows == query[None, :]).sum(axis=1)
+    s = int(matches.argmax())
+    return s, float(matches[s]) / n
+
+
+def _template_consensus(
+    assembly, tid: int, fold_il: bool
+) -> Tuple[List[int], List[str]]:
+    """Columns and their base-residue consensus characters for template
+    ``tid`` (undetermined / empty columns dropped)."""
+    d = assembly.dist[tid]
+    dep = assembly.depth[tid]
+    cols: List[int] = []
+    chars: List[str] = []
+    if d.shape[0] == 0:
+        return cols, chars
+    tot = d.sum(axis=1)
+    am = d.argmax(axis=1)
+    for c in range(d.shape[0]):
+        if dep[c] > 0 and tot[c] > 0:
+            b = _base_residue(str(assembly.vocab[int(am[c])]))
+            if not b:
+                continue
+            cols.append(c)
+            chars.append(_fold(b) if fold_il else b)
+    return cols, chars
+
+
+def coverage_tracks(
+    assembly,
+    references: Dict[str, str],
+    *,
+    min_identity: float = 0.5,
+    min_overlap: int = 10,
+    fold_il: bool = True,
+) -> Dict[str, ReferenceTrack]:
+    """Compute per-reference coverage/correctness and PSM spans.
+
+    Each template is assigned to the reference it best-windows onto; columns
+    of assigned templates vote per reference position (the deepest covering
+    template wins a position), giving the three-state status array. Placed
+    reads (``assembly.placements``) inherit their template's assignment and
+    map to a reference span. Returns one :class:`ReferenceTrack` per
+    reference that received any coverage or read.
+
+    Numpy-only — no matplotlib. ``references`` maps id → raw sequence.
+    """
+    reffold = {n: "".join(_fold(c) for c in s) for n, s in references.items()}
+    refint = {
+        n: np.array([_A2I.get(c, -1) for c in s], dtype=np.int16)
+        for n, s in reffold.items()
+    }
+    tracks: Dict[str, ReferenceTrack] = {}
+    cover_depth: Dict[str, np.ndarray] = {}
+    for n, s in reffold.items():
+        tracks[n] = ReferenceTrack(
+            name=n,
+            ref_seq=s,
+            status=np.full(len(s), UNCOVERED, dtype=np.int8),
+            consensus=[""] * len(s),
+        )
+        cover_depth[n] = np.full(len(s), -1, dtype=np.int64)
+
+    # tid -> (ref_name, {template_col: ref_pos})
+    assigned: Dict[int, Tuple[str, Dict[int, int]]] = {}
+
+    for tid in range(assembly.n_templates):
+        cols, chars = _template_consensus(assembly, tid, fold_il)
+        if len(chars) < min_overlap:
+            continue
+        cint = np.array([_A2I.get(ch, -1) for ch in chars], dtype=np.int16)
+        best_name, best_start, best_id = None, -1, -1.0
+        for name, ri in refint.items():
+            start, ident = _best_window(cint, ri)
+            if ident > best_id:
+                best_name, best_start, best_id = name, start, ident
+        if best_name is None or best_id < min_identity:
+            continue
+        ref_s = reffold[best_name]
+        colmap: Dict[int, int] = {}
+        tr = tracks[best_name]
+        cd = cover_depth[best_name]
+        dep = assembly.depth[tid]
+        for k, c in enumerate(cols):
+            p = best_start + k
+            if not (0 <= p < len(ref_s)):
+                continue
+            colmap[c] = p
+            d = int(dep[c])
+            if d > cd[p]:
+                cd[p] = d
+                tr.status[p] = CORRECT if chars[k] == ref_s[p] else INCORRECT
+                tr.consensus[p] = chars[k]
+        assigned[tid] = (best_name, colmap)
+        tr.n_templates += 1
+
+    for src, (tid, c0, c1) in assembly.placements.items():
+        if tid not in assigned:
+            continue
+        name, colmap = assigned[tid]
+        lo, hi = (c0, c1) if c0 <= c1 else (c1, c0)
+        ps = [colmap[c] for c in range(lo, hi + 1) if c in colmap]
+        if ps:
+            tracks[name].psms.append((min(ps), max(ps), src))
+
+    return {n: t for n, t in tracks.items() if t.covered or t.psms}
+
+
+def _pack_intervals(
+    spans: Sequence[Tuple[int, int]],
+) -> Tuple[List[Tuple[int, int, int]], int]:
+    """Greedy interval packing into the fewest non-overlapping rows. Returns
+    ``[(start, end, row), ...]`` (input order) and the row count."""
+    order = sorted(range(len(spans)), key=lambda i: spans[i][0])
+    row_end: List[int] = []
+    row_of = [0] * len(spans)
+    for i in order:
+        s, e = spans[i]
+        placed = False
+        for r in range(len(row_end)):
+            if s > row_end[r]:
+                row_end[r] = e
+                row_of[i] = r
+                placed = True
+                break
+        if not placed:
+            row_of[i] = len(row_end)
+            row_end.append(e)
+    out = [(spans[i][0], spans[i][1], row_of[i]) for i in range(len(spans))]
+    return out, len(row_end)
+
+
+def _status_runs(status: np.ndarray, lo: int, hi: int):
+    """Yield ``(start, width, value)`` for maximal equal-status runs in
+    ``status[lo:hi]``."""
+    i = lo
+    while i < hi:
+        j = i
+        while j < hi and status[j] == status[i]:
+            j += 1
+        yield i, j - i, int(status[i])
+        i = j
+
+
+def _panel_spans(track, lo, hi):
+    """Read spans (inclusive, with multiplicity) clipped to a panel window
+    ``[lo, hi)``."""
+    return [
+        (max(s, lo), min(e, hi - 1))
+        for s, e, _ in track.psms
+        if e >= lo and s < hi
+    ]
+
+
+def _maximal_with_depth(
+    spans: Sequence[Tuple[int, int]],
+) -> List[Tuple[int, int, np.ndarray]]:
+    """Collapse read spans to their **maximal** spans — those not contained
+    in any longer span (identical spans merged) — each carrying a per-position
+    depth profile.
+
+    Returns ``(start, end, depth)`` sorted by start, where ``depth[k]`` is the
+    number of input spans contained in ``[start, end]`` that cover position
+    ``start + k`` — i.e. how many reads were collapsed into the displayed span
+    at that position (it is ``>= 1`` everywhere, the span counting itself).
+    """
+    if len(spans) == 0:
+        return []
+    arr = np.asarray(spans, dtype=np.int64)
+    s, e = arr[:, 0], arr[:, 1]
+    # start ascending, then end descending: a span is contained in an earlier
+    # one iff its end does not exceed the running maximum end so far.
+    order = np.lexsort((-e, s))
+    maximal: List[Tuple[int, int]] = []
+    run_max_end = -1
+    for i in order:
+        if e[i] <= run_max_end:
+            continue
+        maximal.append((int(s[i]), int(e[i])))
+        run_max_end = int(e[i])
+    out: List[Tuple[int, int, np.ndarray]] = []
+    for a, b in maximal:
+        mask = (s >= a) & (e <= b)
+        diff = np.zeros(b - a + 2, dtype=np.int64)
+        np.add.at(diff, s[mask] - a, 1)
+        np.add.at(diff, e[mask] - a + 1, -1)
+        out.append((a, b, np.cumsum(diff)[:-1]))
+    return out
+
+
+def _depth_color(depth: int, base_rgb, max_depth: int):
+    """Blend ``base_rgb`` from a light tint (depth 1) to a dark shade (max
+    depth), on a log scale, so deeper pileup reads darker."""
+    import math
+
+    if max_depth <= 1 or depth <= 1:
+        t = 0.0
+    else:
+        t = math.log(depth) / math.log(max_depth)
+    light = tuple(c + (1.0 - c) * 0.80 for c in base_rgb)  # near white
+    dark = tuple(c * 0.45 for c in base_rgb)  # toward black
+    return tuple(light[i] + t * (dark[i] - light[i]) for i in range(3)) + (
+        1.0,
+    )
+
+
+def plot_reference_coverage(
+    track: ReferenceTrack,
+    *,
+    wrap: Optional[int] = None,
+    collapse: bool = True,
+    palette: str = DEFAULT_PALETTE,
+    colors: Optional[Dict[int, str]] = None,
+    psm_color: str = DEFAULT_PSM_COLOR,
+    max_rows: Optional[int] = None,
+    title: Optional[str] = None,
+    legend: bool = True,
+    fig_width: float = 11.0,
+    row_inch: float = 0.07,
+    line_width: float = 3.0,
+    tick_step: Optional[int] = None,
+    rng_seed: int = 0,
+):
+    """Render one :class:`ReferenceTrack` to a matplotlib ``Figure``.
+
+    The protein spans the full page width on a single row by default
+    (``wrap=None``). With ``collapse`` (default), reads are reduced to their
+    *maximal* spans — a read fully contained in a longer read is folded into
+    it — and each displayed span is shaded darker where more reads were
+    collapsed under it (a built-in depth read-out). The pileup is packed with
+    minimal vertical spacing (``row_inch`` inches per row, ``line_width`` pt
+    lines), so a deep protein stays on one compact panel instead of several
+    pages. ``collapse=False`` draws every read as a uniform line. ``wrap``
+    residues per panel re-introduces row wrapping; ``tick_step`` forces the
+    x-axis tick spacing (default: coarse, auto). ``max_rows`` caps the rows
+    shown (excess spans randomly subsampled with ``rng_seed``). Returns the
+    Figure; the caller saves or shows it. ``palette`` names a reference-bar
+    colour scheme (see :data:`PALETTES`); ``colors`` overrides individual
+    status colours on top of it. ``title`` defaults to a per-protein summary;
+    pass ``""`` to drop it (e.g. when the caption carries the stats).
+    ``legend=False`` omits the legend (useful for stacked panels that share
+    one).
+    """
+    import matplotlib
+
+    matplotlib.use("Agg", force=False)
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
+    from matplotlib.colors import to_rgb
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    from matplotlib.ticker import MaxNLocator, MultipleLocator
+
+    colors = {**PALETTES.get(palette, DEFAULT_COLORS), **(colors or {})}
+    base_rgb = to_rgb(psm_color)
+    L = track.length
+    width = wrap if wrap and wrap > 0 else max(L, 1)
+    panels = [(lo, min(lo + width, L)) for lo in range(0, max(L, 1), width)]
+
+    bar_units = 6.0  # reference bar height, in row units
+    gap_units = 2.0  # gap between bar and first read row
+    rng = np.random.default_rng(rng_seed)
+
+    # Per panel: reduce reads to the displayed spans (maximal spans, each with
+    # a depth profile, when collapsing; otherwise one span per read), then pack
+    # into rows.
+    panel_packed = []
+    max_rows_seen = 0
+    max_depth = 1
+    for lo, hi in panels:
+        raw = _panel_spans(track, lo, hi)
+        if collapse:
+            items = _maximal_with_depth(raw)
+        else:
+            items = [(s, e, None) for s, e in raw]
+        subsampled = False
+        if max_rows is not None and items:
+            spans = [(a, b) for a, b, _ in items]
+            if _pack_intervals(spans)[1] > max_rows:
+                keep: List[int] = []
+                for j in rng.permutation(len(items)):
+                    keep.append(j)
+                    cur = [(items[k][0], items[k][1]) for k in keep]
+                    if _pack_intervals(cur)[1] > max_rows:
+                        keep.pop()
+                items = [items[k] for k in sorted(keep)]
+                subsampled = True
+        spans = [(a, b) for a, b, _ in items]
+        packed, nrows = _pack_intervals(spans) if spans else ([], 0)
+        rows = [r for _, _, r in packed]
+        for _, _, depth in items:
+            if depth is not None and depth.size:
+                max_depth = max(max_depth, int(depth.max()))
+        panel_packed.append((lo, hi, items, rows, nrows, subsampled))
+        max_rows_seen = max(max_rows_seen, nrows)
+
+    units = bar_units + gap_units + max(max_rows_seen, 1)
+    panel_inch = units * row_inch
+    fig_h = max(2.2, len(panels) * panel_inch + 1.0)
+    fig, axes = plt.subplots(
+        len(panels), 1, figsize=(fig_width, fig_h), squeeze=False
+    )
+    axes = axes[:, 0]
+
+    for ax, (lo, hi, items, rows, nrows, subsampled) in zip(
+        axes, panel_packed
+    ):
+        for val in (UNCOVERED, CORRECT, INCORRECT):
+            segs = [
+                (s, w)
+                for s, w, v in _status_runs(track.status, lo, hi)
+                if v == val
+            ]
+            if segs:
+                ax.broken_barh(
+                    segs, (0, bar_units), facecolors=colors[val], linewidth=0
+                )
+        y0 = bar_units + gap_units
+        lines: List = []
+        line_colors: List = []
+        for (a, b, depth), r in zip(items, rows):
+            y = y0 + r
+            if depth is None:
+                lines.append([(a, y), (b + 1, y)])
+                line_colors.append((*base_rgb, 0.85))
+                continue
+            # split the span into runs of equal depth, shading each darker
+            # where more reads were collapsed into it.
+            k, n = 0, depth.size
+            while k < n:
+                j = k
+                while j < n and depth[j] == depth[k]:
+                    j += 1
+                lines.append([(a + k, y), (a + j, y)])
+                line_colors.append(
+                    _depth_color(int(depth[k]), base_rgb, max_depth)
+                )
+                k = j
+        if lines:
+            ax.add_collection(
+                LineCollection(
+                    lines,
+                    colors=line_colors,
+                    linewidths=line_width,
+                    capstyle="butt",
+                )
+            )
+        ax.set_xlim(lo, hi)
+        ax.set_ylim(0, y0 + max(nrows, 1) + 1)
+        ax.set_yticks([])
+        ax.set_xlabel("residue position")
+        if tick_step:
+            ax.xaxis.set_major_locator(MultipleLocator(tick_step))
+        else:
+            ax.xaxis.set_major_locator(
+                MaxNLocator(nbins=12, integer=True, steps=[1, 2, 5, 10])
+            )
+        for spine in ("top", "left", "right"):
+            ax.spines[spine].set_visible(False)
+        if subsampled:
+            ax.text(
+                0.999,
+                0.98,
+                f"subsampled to {max_rows} rows",
+                transform=ax.transAxes,
+                ha="right",
+                va="top",
+                fontsize=6,
+                color="grey",
+            )
+
+    if legend:
+        read_label = (
+            "PSM span (darker = more reads)" if collapse else "matching PSM"
+        )
+        handles = [
+            Patch(facecolor=colors[CORRECT], label="correct"),
+            Patch(facecolor=colors[INCORRECT], label="incorrect"),
+            Patch(facecolor=colors[UNCOVERED], label="not covered"),
+            Line2D(
+                [0],
+                [0],
+                color=(
+                    _depth_color(max_depth, base_rgb, max_depth)
+                    if collapse
+                    else psm_color
+                ),
+                lw=1.5,
+                label=read_label,
+            ),
+        ]
+        axes[0].legend(
+            handles=handles,
+            loc="lower left",
+            bbox_to_anchor=(0, 1.02),
+            ncol=4,
+            frameon=False,
+            fontsize=8,
+        )
+    ttl = track.summary() if title is None else title
+    if ttl:
+        fig.suptitle(ttl, y=0.995, fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, 0.98 if ttl else 1.0))
+    return fig
+
+
+def render_tracks(
+    tracks: Dict[str, ReferenceTrack],
+    out_path: str,
+    *,
+    proteins: Optional[Sequence[str]] = None,
+    **plot_kw,
+) -> List[str]:
+    """Render selected ``tracks`` to ``out_path``. A ``.pdf`` target with
+    several proteins becomes a multi-page PDF (one protein per page); other
+    formats write one ``<stem>__<name>.<ext>`` file per protein (or exactly
+    ``out_path`` for a single protein). Returns the paths written."""
+    import os
+
+    import matplotlib.pyplot as plt
+
+    names = (
+        list(proteins)
+        if proteins
+        else sorted(tracks, key=lambda n: tracks[n].covered_frac, reverse=True)
+    )
+    names = [n for n in names if n in tracks]
+    if not names:
+        raise ValueError("no matching reference with coverage to plot")
+
+    stem, ext = os.path.splitext(out_path)
+    written: List[str] = []
+    if ext.lower() == ".pdf" and len(names) > 1:
+        from matplotlib.backends.backend_pdf import PdfPages
+
+        with PdfPages(out_path) as pdf:
+            for n in names:
+                fig = plot_reference_coverage(tracks[n], **plot_kw)
+                pdf.savefig(fig, bbox_inches="tight")
+                plt.close(fig)
+        written.append(out_path)
+    elif len(names) == 1:
+        fig = plot_reference_coverage(tracks[names[0]], **plot_kw)
+        fig.savefig(out_path, dpi=200, bbox_inches="tight")
+        plt.close(fig)
+        written.append(out_path)
+    else:
+        for n in names:
+            safe = n.replace("/", "_").replace("|", "_")
+            path = f"{stem}__{safe}{ext}"
+            fig = plot_reference_coverage(tracks[n], **plot_kw)
+            fig.savefig(path, dpi=200, bbox_inches="tight")
+            plt.close(fig)
+            written.append(path)
+    return written
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="borgonovo-plot",
+        description="Reference-coverage track plot for a known protein "
+        "sequence (correct / incorrect / not-covered, plus the matching "
+        "PSM pileup).",
+    )
+    parser.add_argument("consensus", help="consensus .npz from `assemble`")
+    parser.add_argument(
+        "-r", "--reference", required=True, help="reference FASTA"
+    )
+    parser.add_argument(
+        "-o", "--out", required=True, help="output figure (.pdf/.png/.svg)"
+    )
+    parser.add_argument(
+        "--protein",
+        action="append",
+        help="reference id to plot (repeatable; default: all covered)",
+    )
+    parser.add_argument(
+        "--wrap",
+        type=int,
+        default=None,
+        help="residues per panel row (default: whole protein on one row)",
+    )
+    parser.add_argument(
+        "--no-collapse",
+        action="store_true",
+        help="draw every read (default: collapse identical-span reads)",
+    )
+    parser.add_argument(
+        "--palette",
+        choices=sorted(PALETTES),
+        default=DEFAULT_PALETTE,
+        help="reference-bar colour scheme (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--no-title",
+        action="store_true",
+        help="omit the per-protein header (put the stats in the caption)",
+    )
+    parser.add_argument(
+        "--no-legend",
+        action="store_true",
+        help="omit the legend (e.g. for stacked panels sharing one)",
+    )
+    parser.add_argument(
+        "--tick-step",
+        type=int,
+        default=None,
+        help="x-axis tick spacing in residues (default: coarse, auto)",
+    )
+    parser.add_argument(
+        "--fig-width", type=float, default=11.0, help="figure width (inches)"
+    )
+    parser.add_argument(
+        "--line-width", type=float, default=3.0, help="PSM line width (pt)"
+    )
+    parser.add_argument("--min-identity", type=float, default=0.5)
+    parser.add_argument("--min-overlap", type=int, default=10)
+    parser.add_argument(
+        "--max-rows",
+        type=int,
+        default=None,
+        help="cap stacked PSM rows per panel (subsample spans above it)",
+    )
+    parser.add_argument("--no-fold-il", action="store_true")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(levelname)s: %(message)s"
+    )
+    assembly = load_assembly(args.consensus)
+    references = read_fasta(args.reference)
+    tracks = coverage_tracks(
+        assembly,
+        references,
+        min_identity=args.min_identity,
+        min_overlap=args.min_overlap,
+        fold_il=not args.no_fold_il,
+    )
+    if not tracks:
+        logger.warning(
+            "no reference cleared --min-identity=%.2f; nothing to plot",
+            args.min_identity,
+        )
+        return
+    for t in sorted(tracks.values(), key=lambda x: -x.covered_frac):
+        logger.info("%s", t.summary())
+    written = render_tracks(
+        tracks,
+        args.out,
+        proteins=args.protein,
+        wrap=args.wrap,
+        collapse=not args.no_collapse,
+        palette=args.palette,
+        tick_step=args.tick_step,
+        fig_width=args.fig_width,
+        line_width=args.line_width,
+        max_rows=args.max_rows,
+        title="" if args.no_title else None,
+        legend=not args.no_legend,
+    )
+    for path in written:
+        logger.info("wrote %s", path)
+
+
+if __name__ == "__main__":
+    main()
