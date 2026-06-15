@@ -65,8 +65,38 @@ def test_coverage_tracks_status_and_psms():
     assert UNCOVERED not in set(t.status.tolist())
     assert t.correct_of_covered == pytest.approx(8 / 9)
     # the two placed reads map to their reference spans.
-    spans = sorted((s, e) for s, e, _ in t.psms)
+    spans = sorted((s, e) for s, e, _src, _grp in t.psms)
     assert spans == [(0, 4), (3, 8)]
+
+
+def test_coverage_tracks_groups_psms_by_source():
+    # group_of tags each PSM; f::1 -> "A", f::2 -> "B".
+    tracks = coverage_tracks(
+        _toy_assembly(),
+        {"P1": REF},
+        min_overlap=3,
+        group_of=lambda src: "A" if src.endswith("1") else "B",
+    )
+    t = tracks["P1"]
+    groups = {grp for _s, _e, _src, grp in t.psms}
+    assert groups == {"A", "B"}
+
+
+def test_grouped_plot_smoke():
+    pytest.importorskip("matplotlib")
+    from borgonovo.plotting import plot_reference_coverage
+
+    t = coverage_tracks(
+        _toy_assembly(),
+        {"P1": REF},
+        min_overlap=3,
+        group_of=lambda src: "A" if src.endswith("1") else "B",
+    )["P1"]
+    fig = plot_reference_coverage(t, group_order=["A", "B"])
+    assert len(fig.axes) == 1
+    import matplotlib.pyplot as plt
+
+    plt.close(fig)
 
 
 def test_coverage_tracks_drops_low_identity_contaminant():

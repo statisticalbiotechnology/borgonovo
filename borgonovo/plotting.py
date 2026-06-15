@@ -88,6 +88,22 @@ DEFAULT_PALETTE = "zissou"
 DEFAULT_COLORS = PALETTES[DEFAULT_PALETTE]
 DEFAULT_PSM_COLOR = "#5B7FA6"  # muted blue
 
+# Per-group PSM hues (e.g. one protease/enzyme each), used when reads are
+# grouped; unknown groups fall back to the cycle below.
+DEFAULT_GROUP_COLORS = {
+    "krakatoa": "#2E86AB",  # blue
+    "vesuvius": "#E07A5F",  # terracotta
+    "AMP": "#6A994E",  # green
+}
+_GROUP_CYCLE = [
+    "#2E86AB",
+    "#E07A5F",
+    "#6A994E",
+    "#9B5DE5",
+    "#F4A261",
+    "#577590",
+]
+
 
 def _fold(residue: str) -> str:
     """Upper-case single residue with I folded to L; "" if not a residue."""
@@ -126,7 +142,8 @@ class ReferenceTrack:
     ref_seq: str  # folded reference (upper-case, I→L)
     status: np.ndarray  # (L,) int in {UNCOVERED, CORRECT, INCORRECT}
     consensus: List[str]  # (L,) covering consensus residue, "" if uncovered
-    psms: List[Tuple[int, int, str]] = field(default_factory=list)
+    # (start, end, src, group) — group tags the source (e.g. enzyme).
+    psms: List[Tuple[int, int, str, str]] = field(default_factory=list)
     n_templates: int = 0
 
     @property
@@ -202,6 +219,7 @@ def coverage_tracks(
     min_identity: float = 0.5,
     min_overlap: int = 10,
     fold_il: bool = True,
+    group_of=None,
 ) -> Dict[str, ReferenceTrack]:
     """Compute per-reference coverage/correctness and PSM spans.
 
@@ -211,6 +229,10 @@ def coverage_tracks(
     reads (``assembly.placements``) inherit their template's assignment and
     map to a reference span. Returns one :class:`ReferenceTrack` per
     reference that received any coverage or read.
+
+    ``group_of`` (``src -> str``, e.g. the source protease/enzyme) tags each
+    PSM with a group so the plot can pile up and collapse each group
+    separately; ``None`` puts every read in one group.
 
     Numpy-only — no matplotlib. ``references`` maps id → raw sequence.
     """
@@ -270,7 +292,8 @@ def coverage_tracks(
         lo, hi = (c0, c1) if c0 <= c1 else (c1, c0)
         ps = [colmap[c] for c in range(lo, hi + 1) if c in colmap]
         if ps:
-            tracks[name].psms.append((min(ps), max(ps), src))
+            grp = group_of(src) if group_of else ""
+            tracks[name].psms.append((min(ps), max(ps), src, grp))
 
     return {n: t for n, t in tracks.items() if t.covered or t.psms}
 
@@ -299,6 +322,52 @@ def _pack_intervals(
     return out, len(row_end)
 
 
+def _collapse_and_pack(raw, collapse, max_rows, rng):
+    """Reduce a panel's read spans to displayed items (maximal+depth when
+    collapsing, else one per read) and pack them into rows. Returns
+    ``(items, rows, nrows, subsampled)``."""
+    items = (
+        _maximal_with_depth(raw)
+        if collapse
+        else [(s, e, None) for s, e in raw]
+    )
+    subsampled = False
+    if max_rows is not None and items:
+        if _pack_intervals([(a, b) for a, b, _ in items])[1] > max_rows:
+            keep: List[int] = []
+            for j in rng.permutation(len(items)):
+                keep.append(j)
+                cur = [(items[k][0], items[k][1]) for k in keep]
+                if _pack_intervals(cur)[1] > max_rows:
+                    keep.pop()
+            items = [items[k] for k in sorted(keep)]
+            subsampled = True
+    spans = [(a, b) for a, b, _ in items]
+    packed, nrows = _pack_intervals(spans) if spans else ([], 0)
+    return items, [r for _, _, r in packed], nrows, subsampled
+
+
+def _pileup_segments(items, rows, y_base, hue, max_depth):
+    """Line segments + colours for a packed pileup at vertical offset
+    ``y_base``, in hue ``hue`` (depth-shaded where collapse depth is known)."""
+    lines, cols = [], []
+    for (a, b, depth), r in zip(items, rows):
+        y = y_base + r
+        if depth is None:
+            lines.append([(a, y), (b + 1, y)])
+            cols.append((*hue, 0.85))
+            continue
+        k, n = 0, depth.size
+        while k < n:
+            j = k
+            while j < n and depth[j] == depth[k]:
+                j += 1
+            lines.append([(a + k, y), (a + j, y)])
+            cols.append(_depth_color(int(depth[k]), hue, max_depth))
+            k = j
+    return lines, cols
+
+
 def _status_runs(status: np.ndarray, lo: int, hi: int):
     """Yield ``(start, width, value)`` for maximal equal-status runs in
     ``status[lo:hi]``."""
@@ -311,14 +380,23 @@ def _status_runs(status: np.ndarray, lo: int, hi: int):
         i = j
 
 
-def _panel_spans(track, lo, hi):
+def _panel_spans(track, lo, hi, group=None):
     """Read spans (inclusive, with multiplicity) clipped to a panel window
-    ``[lo, hi)``."""
+    ``[lo, hi)``; restricted to ``group`` when given."""
     return [
         (max(s, lo), min(e, hi - 1))
-        for s, e, _ in track.psms
-        if e >= lo and s < hi
+        for s, e, _src, grp in track.psms
+        if e >= lo and s < hi and (group is None or grp == group)
     ]
+
+
+def _psm_groups(track):
+    """Distinct PSM groups in first-seen order."""
+    seen = []
+    for _s, _e, _src, grp in track.psms:
+        if grp not in seen:
+            seen.append(grp)
+    return seen
 
 
 def _maximal_with_depth(
@@ -388,6 +466,8 @@ def plot_reference_coverage(
     row_inch: float = 0.07,
     line_width: float = 3.0,
     tick_step: Optional[int] = None,
+    group_order: Optional[Sequence[str]] = None,
+    group_colors: Optional[Dict[str, str]] = None,
     rng_seed: int = 0,
 ):
     """Render one :class:`ReferenceTrack` to a matplotlib ``Figure``.
@@ -408,7 +488,11 @@ def plot_reference_coverage(
     status colours on top of it. ``title`` defaults to a per-protein summary;
     pass ``""`` to drop it (e.g. when the caption carries the stats).
     ``legend=False`` omits the legend (useful for stacked panels that share
-    one).
+    one). When the track's PSMs carry groups (from ``coverage_tracks``'
+    ``group_of``), each group is piled up and collapsed *independently* and
+    drawn in its own colour (``group_colors`` / ``group_order``,
+    :data:`DEFAULT_GROUP_COLORS`), so each source's (e.g. each protease's)
+    contribution is visible separately.
     """
     import matplotlib
 
@@ -426,54 +510,58 @@ def plot_reference_coverage(
     width = wrap if wrap and wrap > 0 else max(L, 1)
     panels = [(lo, min(lo + width, L)) for lo in range(0, max(L, 1), width)]
 
+    # Reads can be split into groups (e.g. one protease each), piled up and
+    # collapsed independently so each group's contribution is visible.
+    groups = list(group_order) if group_order else _psm_groups(track)
+    if not groups:
+        groups = [""]
+    grouped = not (len(groups) == 1 and groups[0] == "")
+    gcol = dict(DEFAULT_GROUP_COLORS, **(group_colors or {}))
+    hue = {}
+    for i, g in enumerate(groups):
+        hue[g] = to_rgb(
+            gcol.get(g, _GROUP_CYCLE[i % len(_GROUP_CYCLE)])
+            if grouped
+            else psm_color
+        )
+
     bar_units = 6.0  # reference bar height, in row units
     gap_units = 2.0  # gap between bar and first read row
+    grp_gap = 1.5  # gap between stacked group sub-pileups
     rng = np.random.default_rng(rng_seed)
 
-    # Per panel: reduce reads to the displayed spans (maximal spans, each with
-    # a depth profile, when collapsing; otherwise one span per read), then pack
-    # into rows.
-    panel_packed = []
+    # Per panel, per group: collapse + pack.
+    panel_data = []
     max_rows_seen = 0
     max_depth = 1
     for lo, hi in panels:
-        raw = _panel_spans(track, lo, hi)
-        if collapse:
-            items = _maximal_with_depth(raw)
-        else:
-            items = [(s, e, None) for s, e in raw]
-        subsampled = False
-        if max_rows is not None and items:
-            spans = [(a, b) for a, b, _ in items]
-            if _pack_intervals(spans)[1] > max_rows:
-                keep: List[int] = []
-                for j in rng.permutation(len(items)):
-                    keep.append(j)
-                    cur = [(items[k][0], items[k][1]) for k in keep]
-                    if _pack_intervals(cur)[1] > max_rows:
-                        keep.pop()
-                items = [items[k] for k in sorted(keep)]
-                subsampled = True
-        spans = [(a, b) for a, b, _ in items]
-        packed, nrows = _pack_intervals(spans) if spans else ([], 0)
-        rows = [r for _, _, r in packed]
-        for _, _, depth in items:
-            if depth is not None and depth.size:
-                max_depth = max(max_depth, int(depth.max()))
-        panel_packed.append((lo, hi, items, rows, nrows, subsampled))
-        max_rows_seen = max(max_rows_seen, nrows)
+        gd = {}
+        total = 0.0
+        sub = False
+        for g in groups:
+            raw = _panel_spans(track, lo, hi, None if g == "" else g)
+            items, rows, nrows, ss = _collapse_and_pack(
+                raw, collapse, max_rows, rng
+            )
+            sub = sub or ss
+            for _, _, depth in items:
+                if depth is not None and depth.size:
+                    max_depth = max(max_depth, int(depth.max()))
+            gd[g] = (items, rows, nrows)
+            total += max(nrows, 1 if grouped else 0) + (
+                grp_gap if grouped else 0
+            )
+        panel_data.append((lo, hi, gd, total, sub))
+        max_rows_seen = max(max_rows_seen, total)
 
     units = bar_units + gap_units + max(max_rows_seen, 1)
-    panel_inch = units * row_inch
-    fig_h = max(2.2, len(panels) * panel_inch + 1.0)
+    fig_h = max(2.2, len(panels) * units * row_inch + 1.0)
     fig, axes = plt.subplots(
         len(panels), 1, figsize=(fig_width, fig_h), squeeze=False
     )
     axes = axes[:, 0]
 
-    for ax, (lo, hi, items, rows, nrows, subsampled) in zip(
-        axes, panel_packed
-    ):
+    for ax, (lo, hi, gd, total, subsampled) in zip(axes, panel_data):
         for val in (UNCOVERED, CORRECT, INCORRECT):
             segs = [
                 (s, w)
@@ -484,38 +572,32 @@ def plot_reference_coverage(
                 ax.broken_barh(
                     segs, (0, bar_units), facecolors=colors[val], linewidth=0
                 )
-        y0 = bar_units + gap_units
-        lines: List = []
-        line_colors: List = []
-        for (a, b, depth), r in zip(items, rows):
-            y = y0 + r
-            if depth is None:
-                lines.append([(a, y), (b + 1, y)])
-                line_colors.append((*base_rgb, 0.85))
-                continue
-            # split the span into runs of equal depth, shading each darker
-            # where more reads were collapsed into it.
-            k, n = 0, depth.size
-            while k < n:
-                j = k
-                while j < n and depth[j] == depth[k]:
-                    j += 1
-                lines.append([(a + k, y), (a + j, y)])
-                line_colors.append(
-                    _depth_color(int(depth[k]), base_rgb, max_depth)
+        y = bar_units + gap_units
+        for g in groups:
+            items, rows, nrows = gd[g]
+            lines, lc = _pileup_segments(items, rows, y, hue[g], max_depth)
+            if lines:
+                ax.add_collection(
+                    LineCollection(
+                        lines,
+                        colors=lc,
+                        linewidths=line_width,
+                        capstyle="butt",
+                    )
                 )
-                k = j
-        if lines:
-            ax.add_collection(
-                LineCollection(
-                    lines,
-                    colors=line_colors,
-                    linewidths=line_width,
-                    capstyle="butt",
+            if grouped and nrows > 0:
+                ax.text(
+                    lo - 0.01 * (hi - lo),
+                    y + nrows / 2.0,
+                    g,
+                    ha="right",
+                    va="center",
+                    fontsize=6,
+                    color=hue[g],
                 )
-            )
+            y += max(nrows, 1 if grouped else 0) + (grp_gap if grouped else 0)
         ax.set_xlim(lo, hi)
-        ax.set_ylim(0, y0 + max(nrows, 1) + 1)
+        ax.set_ylim(0, bar_units + gap_units + max(total, 1) + 1)
         ax.set_yticks([])
         ax.set_xlabel("residue position")
         if tick_step:
@@ -539,30 +621,38 @@ def plot_reference_coverage(
             )
 
     if legend:
-        read_label = (
-            "PSM span (darker = more reads)" if collapse else "matching PSM"
-        )
         handles = [
             Patch(facecolor=colors[CORRECT], label="correct"),
             Patch(facecolor=colors[INCORRECT], label="incorrect"),
             Patch(facecolor=colors[UNCOVERED], label="not covered"),
-            Line2D(
-                [0],
-                [0],
-                color=(
-                    _depth_color(max_depth, base_rgb, max_depth)
-                    if collapse
-                    else psm_color
-                ),
-                lw=1.5,
-                label=read_label,
-            ),
         ]
+        if grouped:
+            for g in groups:
+                handles.append(Line2D([0], [0], color=hue[g], lw=2.2, label=g))
+        else:
+            lbl = (
+                "PSM span (darker = more reads)"
+                if collapse
+                else "matching PSM"
+            )
+            handles.append(
+                Line2D(
+                    [0],
+                    [0],
+                    lw=1.5,
+                    label=lbl,
+                    color=(
+                        _depth_color(max_depth, base_rgb, max_depth)
+                        if collapse
+                        else psm_color
+                    ),
+                )
+            )
         axes[0].legend(
             handles=handles,
             loc="lower left",
             bbox_to_anchor=(0, 1.02),
-            ncol=4,
+            ncol=min(len(handles), 6),
             frameon=False,
             fontsize=8,
         )
