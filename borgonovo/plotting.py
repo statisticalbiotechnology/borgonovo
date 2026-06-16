@@ -728,17 +728,6 @@ def plot_reference_coverage(
             )
         for spine in ("top", "left", "right"):
             ax.spines[spine].set_visible(False)
-        if subsampled:
-            ax.text(
-                0.999,
-                0.98,
-                f"subsampled to {max_rows} rows",
-                transform=ax.transAxes,
-                ha="right",
-                va="top",
-                fontsize=6,
-                color="grey",
-            )
 
     if legend:
         handles = [
