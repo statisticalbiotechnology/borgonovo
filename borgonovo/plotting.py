@@ -87,6 +87,9 @@ PALETTES: Dict[str, Dict[int, str]] = {
 DEFAULT_PALETTE = "zissou"
 DEFAULT_COLORS = PALETTES[DEFAULT_PALETTE]
 DEFAULT_PSM_COLOR = "#5B7FA6"  # muted blue
+DEFAULT_GLYCO_COLOR = "#5E3C99"  # violet lollipop, N-glycosylation sites
+# DB-search "achievable" track (q<0.01 peptide coverage): reachable vs gap.
+DB_TRACK_COLORS = {True: "#6E8295", False: "#E6E2DA"}
 
 # Per-group PSM hues (e.g. one protease/enzyme each), used when reads are
 # grouped; unknown groups fall back to the cycle below.
@@ -380,6 +383,18 @@ def _status_runs(status: np.ndarray, lo: int, hi: int):
         i = j
 
 
+def _bool_runs(mask, lo, hi):
+    """Yield ``(start, width, value)`` for maximal equal-value runs of the
+    boolean ``mask[lo:hi]``."""
+    i = lo
+    while i < hi:
+        j = i
+        while j < hi and bool(mask[j]) == bool(mask[i]):
+            j += 1
+        yield i, j - i, bool(mask[i])
+        i = j
+
+
 def _panel_spans(track, lo, hi, group=None):
     """Read spans (inclusive, with multiplicity) clipped to a panel window
     ``[lo, hi)``; restricted to ``group`` when given."""
@@ -459,6 +474,9 @@ def plot_reference_coverage(
     palette: str = DEFAULT_PALETTE,
     colors: Optional[Dict[int, str]] = None,
     psm_color: str = DEFAULT_PSM_COLOR,
+    signal_peptide: Optional[Tuple[int, int]] = None,
+    glyco_sites: Optional[Sequence[int]] = None,
+    db_track: Optional[Sequence[bool]] = None,
     max_rows: Optional[int] = None,
     title: Optional[str] = None,
     legend: bool = True,
@@ -493,6 +511,24 @@ def plot_reference_coverage(
     drawn in its own colour (``group_colors`` / ``group_order``,
     :data:`DEFAULT_GROUP_COLORS`), so each source's (e.g. each protease's)
     contribution is visible separately.
+
+    ``signal_peptide`` ``(start, end)`` (1-based, inclusive, in reference
+    coordinates) marks a cleaved signal peptide: the region is hatched over
+    the reference bar and a dashed line drawn at the cleavage site, so one
+    can see that coverage begins exactly at the mature N-terminus — a check
+    on the reference mapping. Pass ``None`` (default) for chains with no
+    cleaved signal peptide (e.g. antibody chains, or a retained signal).
+
+    ``db_track`` is a per-position boolean (reference coordinates) marking
+    where a confident (q<0.01) database-search peptide was found; it is drawn
+    as a thin track — the sequenceable "ceiling", showing what could be
+    obtained with the reference in hand against what the reference-free
+    consensus actually recovered. ``glyco_sites`` (1-based Asn positions,
+    e.g. UniProt N-linked sites) are violet lollipops and ``signal_peptide``
+    a hatch: both annotate the DB track (whose gaps they explain — the glycan
+    shifts the peptide mass and the signal peptide is cleaved off, so neither
+    yields a bare-sequence match), and fall back onto the consensus bar when
+    no ``db_track`` is given.
     """
     import matplotlib
 
@@ -525,9 +561,30 @@ def plot_reference_coverage(
             else psm_color
         )
 
-    bar_units = 6.0  # reference bar height, in row units
-    gap_units = 2.0  # gap between bar and first read row
+    # Vertical stack (row units, bottom-up): glyco lollipops hang under the
+    # DB-search track, the DB track carries the signal-peptide hatch (both
+    # *explain* where confident matches are possible), then a slim consensus
+    # correct/incorrect bar, a gap, and the read pileup. With no DB track the
+    # annotations fall back onto the consensus bar.
+    has_db = db_track is not None
+    bar_units = 2.6  # consensus (correct/incorrect) bar height, slim
+    db_units = 2.6 if has_db else 0.0  # DB-search track height
+    glyco_h = 2.0 if glyco_sites else 0.0  # zone for glyco lollipops
+    gap_units = 2.0  # gap between consensus bar and first read row
     grp_gap = 1.5  # gap between stacked group sub-pileups
+    if has_db:
+        db_y0 = glyco_h  # DB track sits above the hanging-lollipop zone
+        anno_y0, anno_units = db_y0, db_units  # SP hatch on the DB track
+        glyco_stem_y0 = db_y0  # lollipops hang *below* the DB track
+        glyco_ball_y = glyco_h * 0.25
+        bar_y0 = db_y0 + db_units + 0.6
+        reads_y0 = bar_y0 + bar_units + gap_units
+    else:
+        db_y0 = bar_y0 = 0.0
+        anno_y0, anno_units = bar_y0, bar_units  # annotate the consensus bar
+        glyco_stem_y0 = bar_units  # lollipops rise above the bar
+        glyco_ball_y = bar_units + glyco_h * 0.7
+        reads_y0 = bar_units + glyco_h + gap_units
     rng = np.random.default_rng(rng_seed)
 
     # Per panel, per group: collapse + pack.
@@ -554,7 +611,7 @@ def plot_reference_coverage(
         panel_data.append((lo, hi, gd, total, sub))
         max_rows_seen = max(max_rows_seen, total)
 
-    units = bar_units + gap_units + max(max_rows_seen, 1)
+    units = reads_y0 + max(max_rows_seen, 1)
     fig_h = max(2.2, len(panels) * units * row_inch + 1.0)
     fig, axes = plt.subplots(
         len(panels), 1, figsize=(fig_width, fig_h), squeeze=False
@@ -562,6 +619,17 @@ def plot_reference_coverage(
     axes = axes[:, 0]
 
     for ax, (lo, hi, gd, total, subsampled) in zip(axes, panel_data):
+        # DB-search "achievable" track (q<0.01 peptides vs gaps) — the
+        # sequenceable ceiling, and the canvas the SP/glyco marks annotate.
+        if has_db:
+            for s, w, hit in _bool_runs(db_track, lo, hi):
+                ax.broken_barh(
+                    [(s, w)],
+                    (db_y0, db_units),
+                    facecolors=DB_TRACK_COLORS[hit],
+                    linewidth=0,
+                )
+        # Slim consensus correct/incorrect/uncovered bar.
         for val in (UNCOVERED, CORRECT, INCORRECT):
             segs = [
                 (s, w)
@@ -570,9 +638,61 @@ def plot_reference_coverage(
             ]
             if segs:
                 ax.broken_barh(
-                    segs, (0, bar_units), facecolors=colors[val], linewidth=0
+                    segs,
+                    (bar_y0, bar_units),
+                    facecolors=colors[val],
+                    linewidth=0,
                 )
-        y = bar_units + gap_units
+        # Signal peptide and glyco sites annotate the DB track (they explain
+        # which regions a confident match is even possible for), falling back
+        # onto the consensus bar when no DB track is drawn.
+        if signal_peptide is not None:
+            # Positions sp_a..sp_b (1-based incl.) are residues 0..sp_b-1,
+            # occupying x in [sp_a-1, sp_b); cleavage is the boundary x = sp_b.
+            sp_a, sp_b = signal_peptide
+            a, b = max(sp_a - 1, lo), min(sp_b, hi)
+            if b > a:
+                ax.broken_barh(
+                    [(a, b - a)],
+                    (anno_y0, anno_units),
+                    facecolors="none",
+                    edgecolors="#3A3A3A",
+                    hatch="////",
+                    linewidth=0.0,
+                )
+            if lo <= sp_b <= hi:
+                ax.plot(
+                    [sp_b, sp_b],
+                    [anno_y0, anno_y0 + anno_units],
+                    color="#3A3A3A",
+                    linestyle="--",
+                    linewidth=1.0,
+                )
+        if glyco_sites:
+            xs = [s - 0.5 for s in glyco_sites if lo <= s - 1 < hi]
+            for x in xs:
+                ax.plot(
+                    [x, x],
+                    [glyco_stem_y0, glyco_ball_y],
+                    color=DEFAULT_GLYCO_COLOR,
+                    linewidth=0.7,
+                    solid_capstyle="butt",
+                    zorder=5,
+                )
+            if xs:
+                ax.plot(
+                    xs,
+                    [glyco_ball_y] * len(xs),
+                    linestyle="none",
+                    marker="h",
+                    markersize=4.0,
+                    markerfacecolor=DEFAULT_GLYCO_COLOR,
+                    markeredgecolor="white",
+                    markeredgewidth=0.4,
+                    clip_on=False,
+                    zorder=6,
+                )
+        y = reads_y0
         for g in groups:
             items, rows, nrows = gd[g]
             lines, lc = _pileup_segments(items, rows, y, hue[g], max_depth)
@@ -597,7 +717,7 @@ def plot_reference_coverage(
                 )
             y += max(nrows, 1 if grouped else 0) + (grp_gap if grouped else 0)
         ax.set_xlim(lo, hi)
-        ax.set_ylim(0, bar_units + gap_units + max(total, 1) + 1)
+        ax.set_ylim(0, reads_y0 + max(total, 1) + 1)
         ax.set_yticks([])
         ax.set_xlabel("residue position")
         if tick_step:
@@ -626,6 +746,36 @@ def plot_reference_coverage(
             Patch(facecolor=colors[INCORRECT], label="incorrect"),
             Patch(facecolor=colors[UNCOVERED], label="not covered"),
         ]
+        if db_track is not None:
+            handles.append(
+                Patch(
+                    facecolor=DB_TRACK_COLORS[True],
+                    label="DB-search reachable (q<0.01)",
+                )
+            )
+        if signal_peptide is not None:
+            handles.append(
+                Patch(
+                    facecolor="white",
+                    edgecolor="#3A3A3A",
+                    hatch="////",
+                    label="signal peptide (cleaved)",
+                )
+            )
+        if glyco_sites:
+            handles.append(
+                Line2D(
+                    [0],
+                    [0],
+                    linestyle="none",
+                    marker="h",
+                    markerfacecolor=DEFAULT_GLYCO_COLOR,
+                    markeredgecolor="white",
+                    markersize=6,
+                    color=DEFAULT_GLYCO_COLOR,
+                    label="N-glycosylation",
+                )
+            )
         if grouped:
             for g in groups:
                 handles.append(Line2D([0], [0], color=hue[g], lw=2.2, label=g))
@@ -652,7 +802,7 @@ def plot_reference_coverage(
             handles=handles,
             loc="lower left",
             bbox_to_anchor=(0, 1.02),
-            ncol=min(len(handles), 6),
+            ncol=min(len(handles), 3),
             frameon=False,
             fontsize=8,
         )
@@ -663,17 +813,40 @@ def plot_reference_coverage(
     return fig
 
 
+def _resolve_ref_annotation(name, mapping):
+    """Look up a per-reference annotation. Matches the track ``name`` exactly,
+    else by any key that is a substring of it (so a bare accession like
+    ``P06727`` resolves the FASTA id ``sp|P06727|APOA4_HUMAN``)."""
+    if not mapping:
+        return None
+    if name in mapping:
+        return mapping[name]
+    for key, value in mapping.items():
+        if key and key in name:
+            return value
+    return None
+
+
 def render_tracks(
     tracks: Dict[str, ReferenceTrack],
     out_path: str,
     *,
     proteins: Optional[Sequence[str]] = None,
+    signal_peptides: Optional[Dict[str, Tuple[int, int]]] = None,
+    glyco_sites: Optional[Dict[str, Sequence[int]]] = None,
+    db_tracks: Optional[Dict[str, Sequence[bool]]] = None,
     **plot_kw,
 ) -> List[str]:
     """Render selected ``tracks`` to ``out_path``. A ``.pdf`` target with
     several proteins becomes a multi-page PDF (one protein per page); other
     formats write one ``<stem>__<name>.<ext>`` file per protein (or exactly
-    ``out_path`` for a single protein). Returns the paths written."""
+    ``out_path`` for a single protein). Returns the paths written.
+
+    ``signal_peptides`` / ``glyco_sites`` / ``db_tracks`` each map a reference
+    id (or a substring/accession of it, see :func:`_resolve_ref_annotation`)
+    to that protein's signal-peptide ``(start, end)`` span, N-glycosylation
+    Asn positions, and per-position DB-search-reachable mask, respectively;
+    each is passed to :func:`plot_reference_coverage`."""
     import os
 
     import matplotlib.pyplot as plt
@@ -687,6 +860,15 @@ def render_tracks(
     if not names:
         raise ValueError("no matching reference with coverage to plot")
 
+    def _fig(name):
+        return plot_reference_coverage(
+            tracks[name],
+            signal_peptide=_resolve_ref_annotation(name, signal_peptides),
+            glyco_sites=_resolve_ref_annotation(name, glyco_sites),
+            db_track=_resolve_ref_annotation(name, db_tracks),
+            **plot_kw,
+        )
+
     stem, ext = os.path.splitext(out_path)
     written: List[str] = []
     if ext.lower() == ".pdf" and len(names) > 1:
@@ -694,12 +876,12 @@ def render_tracks(
 
         with PdfPages(out_path) as pdf:
             for n in names:
-                fig = plot_reference_coverage(tracks[n], **plot_kw)
+                fig = _fig(n)
                 pdf.savefig(fig, bbox_inches="tight")
                 plt.close(fig)
         written.append(out_path)
     elif len(names) == 1:
-        fig = plot_reference_coverage(tracks[names[0]], **plot_kw)
+        fig = _fig(names[0])
         fig.savefig(out_path, dpi=200, bbox_inches="tight")
         plt.close(fig)
         written.append(out_path)
@@ -707,7 +889,7 @@ def render_tracks(
         for n in names:
             safe = n.replace("/", "_").replace("|", "_")
             path = f"{stem}__{safe}{ext}"
-            fig = plot_reference_coverage(tracks[n], **plot_kw)
+            fig = _fig(n)
             fig.savefig(path, dpi=200, bbox_inches="tight")
             plt.close(fig)
             written.append(path)
@@ -772,6 +954,22 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument(
         "--line-width", type=float, default=3.0, help="PSM line width (pt)"
     )
+    parser.add_argument(
+        "--signal-peptide",
+        action="append",
+        metavar="NAME:START-END",
+        help="mark a cleaved signal peptide on a reference bar (1-based, "
+        "inclusive; repeatable). NAME may be a substring/accession of the "
+        "FASTA id, e.g. P06727:1-20",
+    )
+    parser.add_argument(
+        "--glyco",
+        action="append",
+        metavar="NAME:POS[,POS...]",
+        help="mark N-glycosylation Asn sites on a reference bar (1-based; "
+        "repeatable). NAME may be a substring/accession of the FASTA id, "
+        "e.g. P03951:90,126,163",
+    )
     parser.add_argument("--min-identity", type=float, default=0.5)
     parser.add_argument("--min-overlap", type=int, default=10)
     parser.add_argument(
@@ -801,12 +999,31 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             args.min_identity,
         )
         return
+    signal_peptides: Dict[str, Tuple[int, int]] = {}
+    for spec in args.signal_peptide or []:
+        try:
+            name, span = spec.rsplit(":", 1)
+            start, end = span.split("-")
+            signal_peptides[name] = (int(start), int(end))
+        except ValueError:
+            parser.error(
+                f"--signal-peptide expects NAME:START-END, got {spec!r}"
+            )
+    glyco_sites: Dict[str, List[int]] = {}
+    for spec in args.glyco or []:
+        try:
+            name, poss = spec.rsplit(":", 1)
+            glyco_sites[name] = [int(p) for p in poss.split(",") if p]
+        except ValueError:
+            parser.error(f"--glyco expects NAME:POS[,POS...], got {spec!r}")
     for t in sorted(tracks.values(), key=lambda x: -x.covered_frac):
         logger.info("%s", t.summary())
     written = render_tracks(
         tracks,
         args.out,
         proteins=args.protein,
+        signal_peptides=signal_peptides or None,
+        glyco_sites=glyco_sites or None,
         wrap=args.wrap,
         collapse=not args.no_collapse,
         palette=args.palette,

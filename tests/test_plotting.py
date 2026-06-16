@@ -160,3 +160,59 @@ def test_render_tracks_writes_file(tmp_path):
     written = render_tracks(tracks, str(out))
     assert written == [str(out)]
     assert out.exists() and out.stat().st_size > 0
+
+
+def test_resolve_ref_annotation_exact_and_substring():
+    from borgonovo.plotting import _resolve_ref_annotation
+
+    sps = {"P06727": (1, 20)}
+    assert _resolve_ref_annotation("sp|P06727|APOA4_HUMAN", sps) == (1, 20)
+    assert _resolve_ref_annotation("P06727", sps) == (1, 20)
+    assert _resolve_ref_annotation("other", sps) is None
+    assert _resolve_ref_annotation("anything", None) is None
+
+
+def test_bool_runs():
+    from borgonovo.plotting import _bool_runs
+
+    mask = [True, True, False, True]
+    assert list(_bool_runs(mask, 0, 4)) == [
+        (0, 2, True),
+        (2, 1, False),
+        (3, 1, True),
+    ]
+
+
+def test_annotations_drawn_and_in_legend():
+    pytest.importorskip("matplotlib")
+    from borgonovo.plotting import plot_reference_coverage
+
+    t = coverage_tracks(_toy_assembly(), {"P1": REF}, min_overlap=3)["P1"]
+    db = [True] * 6 + [False] * 3
+    fig = plot_reference_coverage(
+        t, signal_peptide=(1, 3), glyco_sites=[5, 8], db_track=db
+    )
+    labels = [txt.get_text() for txt in fig.axes[0].get_legend().get_texts()]
+    assert "signal peptide (cleaved)" in labels
+    assert "N-glycosylation" in labels
+    assert "DB-search reachable (q<0.01)" in labels
+    import matplotlib.pyplot as plt
+
+    plt.close(fig)
+
+
+def test_render_tracks_passes_annotations(tmp_path):
+    pytest.importorskip("matplotlib")
+    from borgonovo.plotting import render_tracks
+
+    tracks = coverage_tracks(_toy_assembly(), {"P1": REF}, min_overlap=3)
+    out = tmp_path / "cov.png"
+    written = render_tracks(
+        tracks,
+        str(out),
+        signal_peptides={"P1": (1, 3)},
+        glyco_sites={"P1": [5, 8]},
+        db_tracks={"P1": [True] * 6 + [False] * 3},
+    )
+    assert written == [str(out)]
+    assert out.exists() and out.stat().st_size > 0
