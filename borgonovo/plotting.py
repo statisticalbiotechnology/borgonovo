@@ -487,6 +487,7 @@ def plot_reference_coverage(
     group_order: Optional[Sequence[str]] = None,
     group_colors: Optional[Dict[str, str]] = None,
     rng_seed: int = 0,
+    protein_label: Optional[str] = None,
 ):
     """Render one :class:`ReferenceTrack` to a matplotlib ``Figure``.
 
@@ -533,6 +534,7 @@ def plot_reference_coverage(
     import matplotlib
 
     matplotlib.use("Agg", force=False)
+    import matplotlib.patheffects as pe
     import matplotlib.pyplot as plt
     from matplotlib.collections import LineCollection
     from matplotlib.colors import to_rgb
@@ -542,6 +544,17 @@ def plot_reference_coverage(
 
     colors = {**PALETTES.get(palette, DEFAULT_COLORS), **(colors or {})}
     base_rgb = to_rgb(psm_color)
+    # Derive a short label for the bar: caller-supplied, or the last
+    # pipe-delimited segment of the FASTA id (e.g. "APOA4_HUMAN").
+    _bar_label: str
+    if protein_label is None:
+        _bar_label = (
+            track.name.rsplit("|", 1)[-1]
+            if "|" in track.name
+            else track.name
+        )
+    else:
+        _bar_label = protein_label
     L = track.length
     width = wrap if wrap and wrap > 0 else max(L, 1)
     panels = [(lo, min(lo + width, L)) for lo in range(0, max(L, 1), width)]
@@ -643,6 +656,25 @@ def plot_reference_coverage(
                     facecolors=colors[val],
                     linewidth=0,
                 )
+        # Protein name label centred on the DB-search track when present
+        # (less colourful), falling back to the consensus bar otherwise.
+        if _bar_label:
+            _label_y0 = db_y0 if has_db else bar_y0
+            _label_h = db_units if has_db else bar_units
+            ax.text(
+                (lo + hi) / 2,
+                _label_y0 + _label_h / 2,
+                _bar_label,
+                ha="center",
+                va="center",
+                fontsize=5.5,
+                color="white",
+                fontweight="bold",
+                clip_on=True,
+                path_effects=[
+                    pe.withStroke(linewidth=1.5, foreground="black")
+                ],
+            )
         # Signal peptide and glyco sites annotate the DB track (they explain
         # which regions a confident match is even possible for), falling back
         # onto the consensus bar when no DB track is drawn.
