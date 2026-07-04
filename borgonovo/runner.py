@@ -50,6 +50,16 @@ def _batch_srcs(batch) -> list:
     return ["%s::%s" % (f, s) for f, s in zip(files, scans)]
 
 
+def _token_masses(model) -> np.ndarray:
+    """Return token masses across Casanovo versions."""
+    masses = getattr(model, "token_masses", None)
+    if masses is None:
+        masses = model.tokenizer.masses
+    if torch.is_tensor(masses):
+        masses = masses.detach().cpu().numpy()
+    return np.asarray(masses, dtype=np.float64)
+
+
 def _write_profiles(
     path,
     profiles,
@@ -83,7 +93,7 @@ def _write_profiles(
         precursor_mz=np.asarray(precursor_mz, dtype=np.float64),
         precursor_charge=np.asarray(precursor_charge, dtype=np.int32),
         precursor_mass=np.asarray(precursor_mass, dtype=np.float64),
-        token_masses=model.token_masses.cpu().numpy(),
+        token_masses=_token_masses(model),
         vocab_tokens=np.asarray(vocab_tokens),
         stop_int=np.int32(model.stop_token),
         decoding_order=("C_to_N" if model.tokenizer.reverse else "N_to_C"),
