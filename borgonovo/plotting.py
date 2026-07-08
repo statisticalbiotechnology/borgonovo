@@ -549,9 +549,7 @@ def plot_reference_coverage(
     _bar_label: str
     if protein_label is None:
         _bar_label = (
-            track.name.rsplit("|", 1)[-1]
-            if "|" in track.name
-            else track.name
+            track.name.rsplit("|", 1)[-1] if "|" in track.name else track.name
         )
     else:
         _bar_label = protein_label
