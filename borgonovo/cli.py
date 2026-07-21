@@ -99,8 +99,8 @@ logger = logging.getLogger("borgonovo")
 
 _BACKEND_HELP = (
     "De novo backend driving profile/redecode: a registered name "
-    "('casanovo') or a 'package.module:Class' runner path "
-    "(e.g. your pairwise-attention model). See borgonovo.backends."
+    "('casanovo', 'pairwise_dev') or a 'package.module:Class' runner path. "
+    "See borgonovo.backends."
 )
 
 _MAX_CHARGE_HELP = (
@@ -119,6 +119,13 @@ def _call_with_max_charge(method, *args, max_charge: int, **kwargs):
             getattr(method, "__name__", method),
         )
     return method(*args, **kwargs)
+
+
+def _selected_backend(ctx: click.Context, command_backend: Optional[str]) -> str:
+    """Use a command override, otherwise the root Borgonovo backend."""
+    if command_backend is not None:
+        return command_backend
+    return ctx.find_root().obj.get("backend", "casanovo")
 
 
 def _prep(
@@ -141,13 +148,17 @@ def _prep(
 
 @click.group(context_settings=dict(help_option_names=["-h", "--help"]))
 @click.version_option(version=__version__, prog_name="borgonovo")
-def main() -> None:
+@click.option("--backend", default="casanovo", show_default=True, help=_BACKEND_HELP)
+@click.pass_context
+def main(ctx: click.Context, backend: str) -> None:
     """borgonovo — reference-free antibody assembly on top of casanovo.
 
     Aggregates casanovo's first-pass reads across redundant HTA-protease
     peptides into consensus templates, then re-decodes individual spectra
     biased by that consensus.
     """
+    ctx.ensure_object(dict)
+    ctx.obj["backend"] = backend
 
 
 @main.command(cls=_SharedParams)
@@ -164,10 +175,10 @@ def main() -> None:
     show_default=True,
     help=_MAX_CHARGE_HELP,
 )
-@click.option(
-    "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
-)
+@click.option("--backend", default=None, help="Override the global --backend.")
+@click.pass_context
 def profile(
+    ctx: click.Context,
     peak_path: Tuple[str],
     model: Optional[str],
     config: Optional[str],
@@ -190,6 +201,7 @@ def profile(
     start_time = time.time()
     utils.log_system_info()
     utils.check_dir_file_exists(output_path, f"{output_root_name}.npz")
+    backend = _selected_backend(ctx, backend)
     runner_cls = resolve_backend(backend)
     with runner_cls.from_cli(
         model=model,
@@ -388,10 +400,10 @@ def assemble(
     show_default=True,
     help=_MAX_CHARGE_HELP,
 )
-@click.option(
-    "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
-)
+@click.option("--backend", default=None, help="Override the global --backend.")
+@click.pass_context
 def redecode(
+    ctx: click.Context,
     peak_path: Tuple[str],
     consensus_path: str,
     alpha: float,
@@ -416,6 +428,7 @@ def redecode(
     start_time = time.time()
     utils.log_system_info()
     utils.check_dir_file_exists(output_path, f"{output_root_name}.mztab")
+    backend = _selected_backend(ctx, backend)
     runner_cls = resolve_backend(backend)
     with runner_cls.from_cli(
         model=model,
@@ -471,10 +484,10 @@ def redecode(
     show_default=True,
     help=_MAX_CHARGE_HELP,
 )
-@click.option(
-    "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
-)
+@click.option("--backend", default=None, help="Override the global --backend.")
+@click.pass_context
 def redecode_profiles(
+    ctx: click.Context,
     peak_path: Tuple[str],
     consensus_path: str,
     alpha: float,
@@ -506,6 +519,7 @@ def redecode_profiles(
     blended_npz = output_path / f"{output_root_name}.blended.npz"
     utils.check_dir_file_exists(output_path, f"{output_root_name}.model.npz")
     utils.check_dir_file_exists(output_path, f"{output_root_name}.blended.npz")
+    backend = _selected_backend(ctx, backend)
     runner_cls = resolve_backend(backend)
     with runner_cls.from_cli(
         model=model,

@@ -1,6 +1,7 @@
 """Unit tests for the pluggable-backend resolver (no casanovo needed)."""
 
 import pytest
+from click.testing import CliRunner
 
 from borgonovo.assembly import Assembly
 from borgonovo.backends import (
@@ -8,12 +9,19 @@ from borgonovo.backends import (
     register_backend,
     resolve_backend,
 )
+from borgonovo.cli import main
 
 
 def test_default_registry_has_casanovo():
     # The registry holds an import path string; it is not imported here.
     assert available_backends().get("casanovo") == (
         "borgonovo.runner:BorgonovoRunner"
+    )
+
+
+def test_default_registry_has_pairwise_dev():
+    assert available_backends().get("pairwise_dev") == (
+        "pairwise_borgonovo_backend:PairwiseBorgonovoRunner"
     )
 
 
@@ -35,3 +43,19 @@ def test_unknown_bare_name_raises_valueerror():
 def test_missing_class_raises_valueerror():
     with pytest.raises(ValueError):
         resolve_backend("borgonovo.assembly:NoSuchClass")
+
+
+def test_global_backend_option_reaches_profile_parser():
+    result = CliRunner().invoke(
+        main,
+        ["--backend", "pairwise_dev", "profile", "--help"],
+    )
+    assert result.exit_code == 0
+
+
+def test_profile_backend_override_remains_accepted():
+    result = CliRunner().invoke(
+        main,
+        ["profile", "--backend", "casanovo", "--help"],
+    )
+    assert result.exit_code == 0

@@ -58,6 +58,7 @@ from typing import Dict
 # name -> "module:Class" import path
 _REGISTRY: Dict[str, str] = {
     "casanovo": "borgonovo.runner:BorgonovoRunner",
+    "pairwise_dev": "pairwise_borgonovo_backend:PairwiseBorgonovoRunner",
 }
 
 
@@ -87,6 +88,12 @@ def resolve_backend(name: str):
     try:
         module = importlib.import_module(module_name)
     except ImportError as exc:  # pragma: no cover - dependent on env
+        if name == "pairwise_dev":
+            raise ImportError(
+                "Could not load the Pairwise backend. Clone pairwise_dev and "
+                "add its src directory to PYTHONPATH, for example: "
+                "export PYTHONPATH=/path/to/pairwise_dev/src:$PYTHONPATH"
+            ) from exc
         raise ImportError(
             f"Could not import backend module {module_name!r} for "
             f"--backend {name!r}: {exc}"
