@@ -33,6 +33,47 @@ from .decode import (
 logger = logging.getLogger("borgonovo")
 
 
+def _checkpoint_max_charge(model) -> Optional[int]:
+    """Best-effort charge capacity for loaded Casanovo checkpoints."""
+    hparams = getattr(model, "hparams", {})
+    if "max_charge" in hparams:
+        try:
+            return int(hparams["max_charge"])
+        except (TypeError, ValueError):
+            pass
+    charge_encoder = getattr(
+        getattr(model, "encoder", None), "charge_encoder", None
+    )
+    if charge_encoder is not None:
+        return int(charge_encoder.num_embeddings)
+    return None
+
+
+def _set_max_charge(config, model, max_charge: Optional[int]) -> None:
+    """Apply a requested spectrum charge cutoff within model capacity."""
+    if max_charge is None:
+        return
+    max_charge = int(max_charge)
+    capacity = _checkpoint_max_charge(model)
+    if capacity is not None and max_charge > capacity:
+        logger.warning(
+            "Requested max_charge=%d but checkpoint supports charge <=%d; "
+            "using %d.",
+            max_charge,
+            capacity,
+            capacity,
+        )
+        max_charge = capacity
+    old = getattr(config, "max_charge", None)
+    if old != max_charge:
+        logger.info(
+            "Using max_charge=%d for spectrum filtering (config was %s).",
+            max_charge,
+            old,
+        )
+        config.max_charge = max_charge
+
+
 def _batch_file_scan(batch):
     """``(peak_file, scan_id)`` string lists for a batch. The single place
     these are stringified, so the ``.npz`` schema and the placement keys
@@ -136,13 +177,19 @@ class BorgonovoRunner(ModelRunner):
 
     # -- stage 1: first-pass profiling --------------------------------------
 
-    def profile(self, peak_path: Iterable[str], profile_path: str) -> None:
+    def profile(
+        self,
+        peak_path: Iterable[str],
+        profile_path: str,
+        max_charge: Optional[int] = 10,
+    ) -> None:
         """Greedy-profile every spectrum and serialise the per-position
         token-probability profiles (+ precursor/vocab metadata) to a
         single ``.npz`` — the input to reference-free assembly."""
         self.initialize_trainer(train=False)
         self.initialize_tokenizer()
         self.initialize_model(train=False)
+        _set_max_charge(self.config, self.model, max_charge)
 
         test_paths = self._get_input_paths(peak_path, False, "test")
         self.initialize_data_module(test_paths=test_paths)
@@ -250,6 +297,7 @@ class BorgonovoRunner(ModelRunner):
         consensus_path: str,
         results_path: str,
         alpha: float = 0.5,
+        max_charge: Optional[int] = 10,
     ) -> None:
         """Re-decode each spectrum with a per-step prior drawn from its
         recorded template placement, blended into the model softmax
@@ -264,6 +312,7 @@ class BorgonovoRunner(ModelRunner):
         self.initialize_trainer(train=False)
         self.initialize_tokenizer()
         self.initialize_model(train=False)
+        _set_max_charge(self.config, self.model, max_charge)
 
         test_paths = self._get_input_paths(peak_path, False, "test")
         self.writer.set_ms_run(test_paths)
@@ -358,6 +407,7 @@ class BorgonovoRunner(ModelRunner):
         model_profile_path: str,
         blended_profile_path: str,
         alpha: float = 0.5,
+        max_charge: Optional[int] = 10,
     ) -> None:
         """Re-decode each placed spectrum along the consensus-steered path
         and serialise the resulting per-step profiles in the same ``.npz``
@@ -370,6 +420,7 @@ class BorgonovoRunner(ModelRunner):
         self.initialize_trainer(train=False)
         self.initialize_tokenizer()
         self.initialize_model(train=False)
+        _set_max_charge(self.config, self.model, max_charge)
         test_paths = self._get_input_paths(peak_path, False, "test")
         self.initialize_data_module(test_paths=test_paths)
         self.loaders.setup(stage="test", annotated=False)

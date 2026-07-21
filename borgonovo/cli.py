@@ -6,22 +6,94 @@ output/logging helpers (it is a consumer of casanovo, not a fork), and
 dispatches to :class:`borgonovo.runner.BorgonovoRunner`.
 """
 
+import datetime
+import inspect
 import logging
+import pathlib
+import platform
+import socket
+import sys
 import time
-from typing import Optional, Tuple
+from pathlib import Path
+from typing import Iterable, Optional, Tuple
 
 import rich_click as click
 
-from casanovo import utils
-from casanovo.casanovo import (
-    _SharedFileIOParams,
-    _SharedParams,
-    _setup_output,
-)
+try:
+    from casanovo import utils
+    from casanovo.casanovo import (
+        _SharedFileIOParams,
+        _SharedParams,
+        _setup_output,
+    )
+except ModuleNotFoundError:
+    class _SharedFileIOParams(click.RichCommand):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.params += [
+                click.Option(("-d", "--output_dir"), help="The destination directory for output files.", type=click.Path(dir_okay=True)),
+                click.Option(("-o", "--output_root"), help="The root name for all output files.", type=str),
+                click.Option(("-f", "--force_overwrite"), help="Whether to overwrite output files.", is_flag=True, show_default=True, default=False),
+                click.Option(("-v", "--verbosity"), help="Set the verbosity of console logging messages.", type=click.Choice(["debug", "info", "warning", "error"], case_sensitive=False), default="info"),
+            ]
+
+    class _SharedParams(_SharedFileIOParams):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.params += [
+                click.Option(("-m", "--model"), help="Model weights path or backend-specific model selector."),
+                click.Option(("-c", "--config"), help="Backend-specific YAML configuration file.", type=click.Path(exists=True, dir_okay=False)),
+            ]
+
+    def _setup_basic_logging(log_file_path: Path, verbosity: str) -> None:
+        levels = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
+        root = logging.getLogger()
+        root.setLevel(logging.DEBUG)
+        console = logging.StreamHandler(sys.stderr)
+        console.setLevel(levels[verbosity.lower()])
+        console.setFormatter(logging.Formatter("{levelname}: {message}", style="{"))
+        file_handler = logging.FileHandler(log_file_path, encoding="utf8")
+        file_handler.setFormatter(logging.Formatter("{asctime} {levelname} [{name}/{processName}] {module}.{funcName} : {message}", style="{"))
+        root.addHandler(console)
+        root.addHandler(file_handler)
+
+    def _check_dir_file_exists(directory: pathlib.Path, file_patterns: Iterable[str] | str) -> None:
+        if isinstance(file_patterns, str):
+            file_patterns = [file_patterns]
+        for pattern in file_patterns:
+            if next(directory.glob(pattern), None) is not None:
+                raise FileExistsError(f"File matching wildcard pattern {pattern} already exist in {directory} and can not be overwritten.")
+
+    def _setup_output(output_dir: Optional[str], output_root: Optional[str], overwrite: bool, verbosity: str):
+        if output_root is None:
+            output_root = f"borgonovo_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
+        output_path = Path.cwd() if output_dir is None else Path(output_dir).expanduser().resolve()
+        output_path.mkdir(parents=True, exist_ok=True)
+        if not overwrite:
+            _check_dir_file_exists(output_path, f"{output_root}.log")
+        _setup_basic_logging(output_path / f"{output_root}.log", verbosity)
+        return output_path, output_root
+
+    class _FallbackUtils:
+        check_dir_file_exists = staticmethod(_check_dir_file_exists)
+
+        @staticmethod
+        def log_system_info() -> None:
+            logger.info("======= System Information =======")
+            logger.info("Executed Command: %s", " ".join(sys.argv))
+            logger.info("Host Machine: %s", socket.gethostname())
+            logger.info("OS: %s", platform.system())
+            logger.info("OS Version: %s", platform.version())
+            logger.info("Python Version: %s", platform.python_version())
+
+        @staticmethod
+        def log_annotate_report(*args, **kwargs) -> None:
+            logger.info("Annotation report unavailable without Casanovo utilities.")
+
+    utils = _FallbackUtils()
 
 from . import __version__
 from .backends import resolve_backend
-from .runner import BorgonovoRunner
 
 logger = logging.getLogger("borgonovo")
 
@@ -30,6 +102,23 @@ _BACKEND_HELP = (
     "('casanovo') or a 'package.module:Class' runner path "
     "(e.g. your pairwise-attention model). See borgonovo.backends."
 )
+
+_MAX_CHARGE_HELP = (
+    "Maximum precursor charge to include when building model inputs. "
+    "The default Casanovo config is 4; widened checkpoints can use 10."
+)
+
+
+def _call_with_max_charge(method, *args, max_charge: int, **kwargs):
+    if "max_charge" in inspect.signature(method).parameters:
+        kwargs["max_charge"] = max_charge
+    elif max_charge is not None:
+        logger.warning(
+            "Selected backend method %s does not expose max_charge; "
+            "using backend default.",
+            getattr(method, "__name__", method),
+        )
+    return method(*args, **kwargs)
 
 
 def _prep(
@@ -69,6 +158,13 @@ def main() -> None:
     type=click.Path(exists=True, dir_okay=True),
 )
 @click.option(
+    "--max-charge",
+    default=10,
+    type=int,
+    show_default=True,
+    help=_MAX_CHARGE_HELP,
+)
+@click.option(
     "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
 )
 def profile(
@@ -79,6 +175,7 @@ def profile(
     output_root: Optional[str],
     verbosity: str,
     force_overwrite: bool,
+    max_charge: int,
     backend: str,
 ) -> None:
     """First-pass greedy profiling for mass-ladder assembly.
@@ -104,7 +201,12 @@ def profile(
         for peak_file in peak_path:
             logger.info("  %s", peak_file)
         profile_path = output_path / f"{output_root_name}.npz"
-        runner.profile(peak_path, str(profile_path))
+        _call_with_max_charge(
+            runner.profile,
+            peak_path,
+            str(profile_path),
+            max_charge=max_charge,
+        )
         logger.info("Profiling done in %.1f s", time.time() - start_time)
 
 
@@ -157,6 +259,22 @@ def profile(
         "frame-shifting or mis-voting it. Takes precedence over --gapped."
     ),
 )
+@click.option(
+    "--max-charge",
+    type=int,
+    default=None,
+    help="Exclude saved profile reads above this effective precursor charge.",
+)
+@click.option(
+    "--neutralize-precursor-mass/--use-stored-precursor-mass",
+    default=False,
+    show_default=True,
+    help=(
+        "Recompute neutral precursor mass as (m/z - proton) * charge. "
+        "Use this for Pairwise profiles created before neutral-mass metadata "
+        "was fixed."
+    ),
+)
 def assemble(
     profile_path: Tuple[str],
     output_dir: Optional[str],
@@ -167,6 +285,8 @@ def assemble(
     prune_frac: float,
     gapped: bool,
     mass_aware: bool,
+    max_charge: Optional[int],
+    neutralize_precursor_mass: bool,
 ) -> None:
     """Template-bootstrap assembly over first-pass profiles.
 
@@ -193,15 +313,50 @@ def assemble(
     for p in profile_path:
         logger.info("  %s", p)
 
-    BorgonovoRunner.assemble(
-        profile_path,
-        str(consensus_path),
-        fasta_path=str(bestpath_path),
+    import numpy as np
+    from .assembly import (
+        assembly_sequences,
+        build_assembly,
+        load_profiles,
+        save_assembly,
+    )
+
+    paths = list(profile_path)
+    reads, meta = load_profiles(
+        paths,
+        max_charge=max_charge,
+        neutralize_precursor_mass=neutralize_precursor_mass,
+    )
+    if max_charge is not None:
+        logger.info("Applied effective profile charge cap <= %d", max_charge)
+    if neutralize_precursor_mass:
+        logger.info("Recomputed neutral precursor masses from m/z and charge")
+    logger.info(
+        "Assembling %d reads from %d profile file(s)", len(reads), len(paths)
+    )
+    assembly = build_assembly(
+        reads,
+        meta,
         closure_ppm=closure_ppm if closure_ppm > 0 else None,
         gapped=gapped,
         mass_aware=mass_aware,
-        prune_frac=prune_frac,
     )
+    save_assembly(assembly, str(consensus_path))
+    logger.info(
+        "Wrote consensus assembly (%d templates) to %s",
+        assembly.n_templates,
+        consensus_path,
+    )
+    seqs = assembly_sequences(assembly, min_depth_frac=prune_frac)
+    with open(bestpath_path, "w") as fh:
+        for k, (seq, conf) in enumerate(seqs):
+            mean_conf = float(np.mean(conf)) if conf.size else 0.0
+            fh.write(
+                f">consensus_{k} len={len(seq)} mean_conf={mean_conf:.4f}\n"
+            )
+            for j in range(0, len(seq), 60):
+                fh.write(seq[j : j + 60] + "\n")
+    logger.info("Wrote %d consensus contig(s) to %s", len(seqs), bestpath_path)
     logger.info("Assembly done in %.1f s", time.time() - start_time)
 
 
@@ -227,6 +382,13 @@ def assemble(
     help="Prior blend weight; 0=pure model, 1=pure consensus column.",
 )
 @click.option(
+    "--max-charge",
+    default=10,
+    type=int,
+    show_default=True,
+    help=_MAX_CHARGE_HELP,
+)
+@click.option(
     "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
 )
 def redecode(
@@ -239,6 +401,7 @@ def redecode(
     output_root: Optional[str],
     verbosity: str,
     force_overwrite: bool,
+    max_charge: int,
     backend: str,
 ) -> None:
     """Second-pass biased decoding using a consensus assembly as prior.
@@ -267,8 +430,13 @@ def redecode(
             logger.info("  %s", peak_file)
         logger.info("  consensus: %s", consensus_path)
         results_path = output_path / f"{output_root_name}.mztab"
-        runner.redecode(
-            peak_path, consensus_path, str(results_path), alpha=alpha
+        _call_with_max_charge(
+            runner.redecode,
+            peak_path,
+            consensus_path,
+            str(results_path),
+            alpha=alpha,
+            max_charge=max_charge,
         )
         utils.log_annotate_report(
             runner.writer.psms, start_time=start_time, end_time=time.time()
@@ -297,6 +465,13 @@ def redecode(
     help="Prior blend weight steering the re-decode path.",
 )
 @click.option(
+    "--max-charge",
+    default=10,
+    type=int,
+    show_default=True,
+    help=_MAX_CHARGE_HELP,
+)
+@click.option(
     "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
 )
 def redecode_profiles(
@@ -309,6 +484,7 @@ def redecode_profiles(
     output_root: Optional[str],
     verbosity: str,
     force_overwrite: bool,
+    max_charge: int,
     backend: str,
 ) -> None:
     """Second-pass profiling for iterative-refinement experiments.
@@ -345,12 +521,14 @@ def redecode_profiles(
         for peak_file in peak_path:
             logger.info("  %s", peak_file)
         logger.info("  consensus: %s", consensus_path)
-        runner.redecode_profiles(
+        _call_with_max_charge(
+            runner.redecode_profiles,
             peak_path,
             consensus_path,
             str(model_npz),
             str(blended_npz),
             alpha=alpha,
+            max_charge=max_charge,
         )
     logger.info("Re-decode profiling done in %.1f s", time.time() - start_time)
 

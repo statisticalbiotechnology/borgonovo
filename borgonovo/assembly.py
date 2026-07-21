@@ -340,7 +340,11 @@ def build_batch_priors(
     return priors, n_placed
 
 
-def load_profiles(npz_paths: Sequence[str]) -> Tuple[List[Read], dict]:
+def load_profiles(
+    npz_paths: Sequence[str],
+    max_charge: int | None = None,
+    neutralize_precursor_mass: bool = False,
+) -> Tuple[List[Read], dict]:
     """Load one or more profile ``.npz`` files into a flat list of
     N→C-oriented :class:`Read` objects.
 
@@ -360,6 +364,15 @@ def load_profiles(npz_paths: Sequence[str]) -> Tuple[List[Read], dict]:
         peak_files = d["peak_file"]
         scan_ids = d["scan_id"]
         precursor_mass = d["precursor_mass"].astype(np.float64)
+        if neutralize_precursor_mass:
+            proton = 1.007276466621
+            precursor_mass = (
+                d["precursor_mz"].astype(np.float64) - proton
+            ) * d["precursor_charge"].astype(np.float64)
+        if max_charge is not None:
+            if "precursor_charge" not in d:
+                raise ValueError(f"profile file lacks precursor_charge: {path}")
+            precursor_charge = d["precursor_charge"].astype(np.int64)
 
         if not meta:
             meta = dict(
@@ -387,6 +400,8 @@ def load_profiles(npz_paths: Sequence[str]) -> Tuple[List[Read], dict]:
         flip = order == "C_to_N"
 
         for i in range(len(lengths)):
+            if max_charge is not None and precursor_charge[i] > max_charge:
+                continue
             a, b = offsets[i], offsets[i + 1]
             prof = P[a:b]
             if prof.shape[0] == 0:
