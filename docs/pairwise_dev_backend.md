@@ -57,12 +57,20 @@ reduced PON1 correctness.
 ## Assemble Existing Profiles
 
 ~~~bash
-borgonovo assemble profiles/sample.npz   --max-charge 4   -d assemblies   -o sample   -f
+borgonovo assemble profiles/sample.npz \
+  --closure-ppm 50 \
+  --prune-frac 0.4 \
+  --max-charge 4 \
+  -d assemblies \
+  -o sample \
+  -f
 ~~~
 
-Current Pairwise profiles store neutral precursor mass. Use
-`--neutralize-precursor-mass` only for old profiles created before that writer
-was corrected.
+The reported Pairwise result uses Borgonovo's author-compatible
+`--prune-frac 0.4` assembly setting. Current Pairwise profiles write neutral
+precursor masses. Use `--neutralize-precursor-mass` only when assembling legacy
+Pairwise profiles created before the precursor-mass writer fix; it repairs old
+metadata that stored m/z times charge.
 
 ## Smoke check
 
@@ -91,10 +99,33 @@ python scripts/score_coverage.py out_pairwise/assemblies
 ~~~
 
 This preserves the supplied runner's manifest selection, flat profile layout,
-resume behavior, and assembly parameters. It changes only profile execution to
+resume behavior, and primary assembly parameters (`--closure-ppm 50` and
+`--prune-frac 0.4`). It changes profile execution to
 `borgonovo --backend pairwise_dev profile`, supplies Pairwise's master
 configuration, and gates raw input spectra at charge at most four. Add one
 protein name as a third argument for a single-protein run.
+
+## Reference Results
+
+The primary comparison uses the author-compatible pruned assembly setting
+(`--prune-frac 0.4`) and charge at most four:
+
+~~~text
+model                 fixedAA  fairAA  coverage
+Casanovo v5.2 stock   0.588    0.720   76.1%
+Pairwise kitchensink  0.639    0.741   77.5%
+~~~
+
+An unpruned sensitivity run (`--prune-frac 0.0`) gives:
+
+~~~text
+model                 fixedAA  fairAA  coverage
+Casanovo v5.2 stock   0.539    0.681   78.3%
+Pairwise kitchensink  0.599    0.715   80.1%
+~~~
+
+These are Borgonovo seven-protein panel results, not a broad standard de novo
+benchmark claim.
 
 
 ## Install Pairwise Backend
