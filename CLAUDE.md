@@ -128,7 +128,7 @@ by ~0.08 purely from indel-misframing.
   diagonal substitution step (no need to gap around errors).
 
 Full write-up: the `mass_block_accuracy` docstring in `assembly.py` and
-the "Mass-aware accuracy" subsection of `paper/borgonovo_jpr.tex`;
+the "Mass-aware accuracy" subsection of `paper/borgonovo.tex`;
 prototype `/tmp/mass_acc.py` on aeserv22a. **Open**: a per-spectrum
 (not just per-contig) mass-aware score, and folding it into the pipeline
 accuracy tables as the primary metric.
