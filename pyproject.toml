@@ -32,6 +32,7 @@ plot = ["matplotlib"]
 [project.scripts]
 borgonovo = "borgonovo.cli:main"
 borgonovo-plot = "borgonovo.plotting:main"
+borgonovo-score-panel = "borgonovo.panel_score:main"
 
 [tool.setuptools.packages.find]
 include = ["borgonovo*"]

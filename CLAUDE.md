@@ -73,6 +73,7 @@ driven by a pluggable **backend** (default casanovo).
 | `borgonovo/backends.py` | backend registry + `resolve_backend` (`--backend` name or `module:Class`). |
 | `borgonovo/cli.py` | `borgonovo` CLI; reuses `casanovo.casanovo.{setup_model,_setup_output,_SharedParams,_SharedFileIOParams}`. |
 | `borgonovo/plotting.py` | reference-coverage track plots (`borgonovo-plot`): per-position correct/incorrect/uncovered bar + matching-PSM pileup for known-sequence benchmarks. **Standalone** — numpy + matplotlib (lazy) + the numpy-only `Assembly` loader, no casanovo, so it runs on a laptop. `coverage_tracks` (data, numpy-only) / `plot_reference_coverage` / `render_tracks`. `pip install .[plot]`. |
+| `borgonovo/panel_score.py` | per-contig scoring of the known-protein panel (`borgonovo-score-panel`) — **the scorer behind the manuscript's Table 1**: assigns each contig to its best-matching reference, then reports coverage + fixed/fair/mass identity over the contigs clearing the 0.5 assignment floor (so host-cell background and well carry-over neither inflate nor penalise a protein). **Standalone** — numpy + the numpy-only `mass_block_accuracy`, no casanovo. Was `/tmp/panel_fairmass.py`; verified to reproduce the published table exactly. |
 | `pipeline/main.nf` | Nextflow comparison harness (baseline casanovo vs borgonovo redecode/bestpath; reports fixed-window, gapped-AA, and mass accuracy). |
 
 ### Key data structures (`assembly.py`)
