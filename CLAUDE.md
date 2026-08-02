@@ -73,6 +73,7 @@ driven by a pluggable **backend** (default casanovo).
 | `borgonovo/backends.py` | backend registry + `resolve_backend` (`--backend` name or `module:Class`). |
 | `borgonovo/cli.py` | `borgonovo` CLI; reuses `casanovo.casanovo.{setup_model,_setup_output,_SharedParams,_SharedFileIOParams}`. |
 | `borgonovo/plotting.py` | reference-coverage track plots (`borgonovo-plot`): per-position correct/incorrect/uncovered bar + matching-PSM pileup for known-sequence benchmarks. **Standalone** — numpy + matplotlib (lazy) + the numpy-only `Assembly` loader, no casanovo, so it runs on a laptop. `coverage_tracks` (data, numpy-only) / `plot_reference_coverage` / `render_tracks`. `pip install .[plot]`. |
+| `borgonovo/panel_score.py` | per-contig scoring of the known-protein panel (`borgonovo-score-panel`) — **the scorer behind the manuscript's Table 1**: assigns each contig to its best-matching reference, then reports coverage + fixed/fair/mass identity over the contigs clearing the 0.5 assignment floor (so host-cell background and well carry-over neither inflate nor penalise a protein). **Standalone** — numpy + the numpy-only `mass_block_accuracy`, no casanovo. Was `/tmp/panel_fairmass.py`; verified to reproduce the published table exactly. |
 | `pipeline/main.nf` | Nextflow comparison harness (baseline casanovo vs borgonovo redecode/bestpath; reports fixed-window, gapped-AA, and mass accuracy). |
 
 ### Key data structures (`assembly.py`)
@@ -128,7 +129,7 @@ by ~0.08 purely from indel-misframing.
   diagonal substitution step (no need to gap around errors).
 
 Full write-up: the `mass_block_accuracy` docstring in `assembly.py` and
-the "Mass-aware accuracy" subsection of `paper/borgonovo_jpr.tex`;
+the "Mass-aware accuracy" subsection of `paper/borgonovo.tex`;
 prototype `/tmp/mass_acc.py` on aeserv22a. **Open**: a per-spectrum
 (not just per-contig) mass-aware score, and folding it into the pipeline
 accuracy tables as the primary metric.
