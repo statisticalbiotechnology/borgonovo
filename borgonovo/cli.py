@@ -27,47 +27,109 @@ try:
         _setup_output,
     )
 except ModuleNotFoundError:
+
     class _SharedFileIOParams(click.RichCommand):
         def __init__(self, *args, **kwargs) -> None:
             super().__init__(*args, **kwargs)
             self.params += [
-                click.Option(("-d", "--output_dir"), help="The destination directory for output files.", type=click.Path(dir_okay=True)),
-                click.Option(("-o", "--output_root"), help="The root name for all output files.", type=str),
-                click.Option(("-f", "--force_overwrite"), help="Whether to overwrite output files.", is_flag=True, show_default=True, default=False),
-                click.Option(("-v", "--verbosity"), help="Set the verbosity of console logging messages.", type=click.Choice(["debug", "info", "warning", "error"], case_sensitive=False), default="info"),
+                click.Option(
+                    ("-d", "--output_dir"),
+                    help="The destination directory for output files.",
+                    type=click.Path(dir_okay=True),
+                ),
+                click.Option(
+                    ("-o", "--output_root"),
+                    help="The root name for all output files.",
+                    type=str,
+                ),
+                click.Option(
+                    ("-f", "--force_overwrite"),
+                    help="Whether to overwrite output files.",
+                    is_flag=True,
+                    show_default=True,
+                    default=False,
+                ),
+                click.Option(
+                    ("-v", "--verbosity"),
+                    help="Set the verbosity of console logging messages.",
+                    type=click.Choice(
+                        ["debug", "info", "warning", "error"],
+                        case_sensitive=False,
+                    ),
+                    default="info",
+                ),
             ]
 
     class _SharedParams(_SharedFileIOParams):
         def __init__(self, *args, **kwargs) -> None:
             super().__init__(*args, **kwargs)
             self.params += [
-                click.Option(("-m", "--model"), help="Model weights path or backend-specific model selector."),
-                click.Option(("-c", "--config"), help="Backend-specific YAML configuration file.", type=click.Path(exists=True, dir_okay=False)),
+                click.Option(
+                    ("-m", "--model"),
+                    help=(
+                        "Model weights path or backend-specific model "
+                        "selector."
+                    ),
+                ),
+                click.Option(
+                    ("-c", "--config"),
+                    help="Backend-specific YAML configuration file.",
+                    type=click.Path(exists=True, dir_okay=False),
+                ),
             ]
 
     def _setup_basic_logging(log_file_path: Path, verbosity: str) -> None:
-        levels = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
+        levels = {
+            "debug": logging.DEBUG,
+            "info": logging.INFO,
+            "warning": logging.WARNING,
+            "error": logging.ERROR,
+        }
         root = logging.getLogger()
         root.setLevel(logging.DEBUG)
         console = logging.StreamHandler(sys.stderr)
         console.setLevel(levels[verbosity.lower()])
-        console.setFormatter(logging.Formatter("{levelname}: {message}", style="{"))
+        console.setFormatter(
+            logging.Formatter("{levelname}: {message}", style="{")
+        )
         file_handler = logging.FileHandler(log_file_path, encoding="utf8")
-        file_handler.setFormatter(logging.Formatter("{asctime} {levelname} [{name}/{processName}] {module}.{funcName} : {message}", style="{"))
+        file_handler.setFormatter(
+            logging.Formatter(
+                "{asctime} {levelname} [{name}/{processName}] "
+                "{module}.{funcName} : {message}",
+                style="{",
+            )
+        )
         root.addHandler(console)
         root.addHandler(file_handler)
 
-    def _check_dir_file_exists(directory: pathlib.Path, file_patterns: Iterable[str] | str) -> None:
+    def _check_dir_file_exists(
+        directory: pathlib.Path, file_patterns: Iterable[str] | str
+    ) -> None:
         if isinstance(file_patterns, str):
             file_patterns = [file_patterns]
         for pattern in file_patterns:
             if next(directory.glob(pattern), None) is not None:
-                raise FileExistsError(f"File matching wildcard pattern {pattern} already exist in {directory} and can not be overwritten.")
+                raise FileExistsError(
+                    f"File matching wildcard pattern {pattern} already "
+                    f"exist in {directory} and can not be overwritten."
+                )
 
-    def _setup_output(output_dir: Optional[str], output_root: Optional[str], overwrite: bool, verbosity: str):
+    def _setup_output(
+        output_dir: Optional[str],
+        output_root: Optional[str],
+        overwrite: bool,
+        verbosity: str,
+    ):
         if output_root is None:
-            output_root = f"borgonovo_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
-        output_path = Path.cwd() if output_dir is None else Path(output_dir).expanduser().resolve()
+            output_root = (
+                f"borgonovo_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
+            )
+        output_path = (
+            Path.cwd()
+            if output_dir is None
+            else Path(output_dir).expanduser().resolve()
+        )
         output_path.mkdir(parents=True, exist_ok=True)
         if not overwrite:
             _check_dir_file_exists(output_path, f"{output_root}.log")
@@ -88,7 +150,9 @@ except ModuleNotFoundError:
 
         @staticmethod
         def log_annotate_report(*args, **kwargs) -> None:
-            logger.info("Annotation report unavailable without Casanovo utilities.")
+            logger.info(
+                "Annotation report unavailable without Casanovo utilities."
+            )
 
     utils = _FallbackUtils()
 
@@ -121,7 +185,9 @@ def _call_with_max_charge(method, *args, max_charge: int, **kwargs):
     return method(*args, **kwargs)
 
 
-def _selected_backend(ctx: click.Context, command_backend: Optional[str]) -> str:
+def _selected_backend(
+    ctx: click.Context, command_backend: Optional[str]
+) -> str:
     """Use a command override, otherwise the root Borgonovo backend."""
     if command_backend is not None:
         return command_backend
@@ -148,7 +214,9 @@ def _prep(
 
 @click.group(context_settings=dict(help_option_names=["-h", "--help"]))
 @click.version_option(version=__version__, prog_name="borgonovo")
-@click.option("--backend", default="casanovo", show_default=True, help=_BACKEND_HELP)
+@click.option(
+    "--backend", default="casanovo", show_default=True, help=_BACKEND_HELP
+)
 @click.pass_context
 def main(ctx: click.Context, backend: str) -> None:
     """borgonovo — reference-free antibody assembly on top of casanovo.

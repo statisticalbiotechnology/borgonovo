@@ -371,7 +371,9 @@ def load_profiles(
             ) * d["precursor_charge"].astype(np.float64)
         if max_charge is not None:
             if "precursor_charge" not in d:
-                raise ValueError(f"profile file lacks precursor_charge: {path}")
+                raise ValueError(
+                    f"profile file lacks precursor_charge: {path}"
+                )
             precursor_charge = d["precursor_charge"].astype(np.int64)
 
         if not meta:
