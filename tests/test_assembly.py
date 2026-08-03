@@ -37,7 +37,7 @@ def _meta():
     )
 
 
-def _make_read(seq, *, conf=0.9, src="r"):
+def _make_read(seq, *, conf=0.9, src="r", charge=2):
     """Toy read whose argmax spells ``seq`` with confidence ``conf``."""
     idx = [CH2I[c] for c in seq]
     L = len(idx)
@@ -53,6 +53,7 @@ def _make_read(seq, *, conf=0.9, src="r"):
         cum_mass=cum,
         precursor_mass=float(cum[-1]),
         src=src,
+        charge=charge,
     )
 
 
@@ -226,6 +227,186 @@ def test_consensus_prunes_low_depth_columns():
     )
     assert asm.consensus(0)[0] == "ACDE"  # no pruning
     assert asm.consensus(0, min_depth_frac=0.4)[0] == "ACD"  # drops depth-1
+
+
+def _tier_reads(n_trusted=4, n_untrusted=8, charge_hi=6, len_hi=None):
+    """``n_trusted`` clean charge-2 reads of TRUTH plus ``n_untrusted``
+    high-charge reads carrying a miscall at position 5 — i.e. the untrusted
+    tier is in the *majority* at that column."""
+    mutant = TRUTH[:5] + "M" + TRUTH[6:]
+    reads = [
+        _make_read(TRUTH, src=f"lo{i}", charge=2) for i in range(n_trusted)
+    ]
+    reads += [
+        _make_read(mutant, src=f"hi{i}", charge=charge_hi)
+        for i in range(n_untrusted)
+    ]
+    return reads
+
+
+def test_untrusted_majority_is_outvoted_by_trusted_minority():
+    """A high-charge majority miscall wins the column with equal votes, but
+    loses once the untrusted tier is down-weighted."""
+    reads = _tier_reads()
+    plain = build_assembly(reads, _meta(), min_template_reads=1)
+    assert assembly_sequences(plain)[0][0][5] == "M"  # majority miscall wins
+
+    tiered = build_assembly(
+        reads,
+        _meta(),
+        min_template_reads=1,
+        trust_max_charge=4,
+        trust_weight=0.2,
+        trust_mode="fixed",
+    )
+    assert assembly_sequences(tiered)[0][0] == TRUTH
+
+
+def test_trust_tier_can_key_on_read_length_instead_of_charge():
+    """The same mechanism keyed on decoded length: long reads are the
+    untrusted tier regardless of charge."""
+    short = [_make_read(TRUTH[:12], src=f"s{i}", charge=2) for i in range(4)]
+    mutant = TRUTH[:5] + "M" + TRUTH[6:]
+    long_bad = [_make_read(mutant, src=f"l{i}", charge=2) for i in range(8)]
+    reads = short + long_bad
+    plain = build_assembly(reads, _meta(), min_template_reads=1)
+    assert plain.consensus(0)[0][5] == "M"
+
+    tiered = build_assembly(
+        reads,
+        _meta(),
+        min_template_reads=1,
+        trust_max_length=12,
+        trust_weight=0.1,
+        trust_mode="fixed",
+    )
+    assert tiered.consensus(0)[0][5] == TRUTH[5]
+
+
+def test_adaptive_trust_keeps_untrusted_only_columns():
+    """Adaptive down-weighting must not cost coverage: where no trusted read
+    reaches, the untrusted tier still carries the column at full weight."""
+    trusted = [_make_read(TRUTH[:12], src=f"s{i}", charge=2) for i in range(4)]
+    untrusted = [_make_read(TRUTH, src=f"h{i}", charge=7) for i in range(6)]
+    asm = build_assembly(
+        trusted + untrusted,
+        _meta(),
+        min_template_reads=1,
+        trust_max_charge=4,
+        trust_weight=0.1,
+        trust_mode="adaptive",
+    )
+    seq, _ = asm.consensus(0)
+    assert seq == TRUTH  # the untrusted-only tail survives
+    # ... and the tail is recorded as untrusted-carried, with an effective
+    # depth below the raw read count.
+    assert asm.depth_hi[0][-1] > 0 and asm.depth_lo[0][-1] == 0
+    assert asm.wdepth[0][0] < asm.depth[0][0]  # covered column: discounted
+    assert asm.wdepth[0][-1] == asm.depth[0][-1]  # uncovered: full weight
+
+
+def test_weighted_depth_pruning_targets_untrusted_only_columns():
+    """--prune-weighted-depth judges a column by the evidence that actually
+    backs it, so an untrusted-only tail prunes before a trusted one."""
+    trusted = [_make_read(TRUTH[:12], src=f"s{i}", charge=2) for i in range(8)]
+    untrusted = [_make_read(TRUTH, src=f"h{i}", charge=7) for i in range(6)]
+    asm = build_assembly(
+        trusted + untrusted,
+        _meta(),
+        min_template_reads=1,
+        trust_max_charge=4,
+        trust_weight=0.1,
+        trust_mode="fixed",
+    )
+    raw = assembly_sequences(asm, min_depth_frac=0.4)[0][0]
+    weighted = assembly_sequences(
+        asm, min_depth_frac=0.4, weighted_depth=True
+    )[0][0]
+    assert len(weighted) < len(raw)
+
+
+def test_low_seed_scaffold_extends_but_never_founds_a_template():
+    """``low-seed``: an untrusted read may lengthen a template a trusted
+    read established, but a template made only of untrusted reads (an
+    unrelated background peptide) is never founded."""
+    trusted = [_make_read(TRUTH[:12], src=f"s{i}", charge=2) for i in range(6)]
+    # long reads: half extend TRUTH, half spell an unrelated sequence
+    other = "MLKHGFEDCAMLKHGFEDCA"
+    extending = [_make_read(TRUTH, src=f"e{i}", charge=7) for i in range(6)]
+    background = [_make_read(other, src=f"b{i}", charge=7) for i in range(6)]
+    reads = trusted + extending + background
+
+    seeded = build_assembly(
+        reads, _meta(), min_template_reads=1, trust_max_length=12
+    )
+    seeds = {s for s, _ in assembly_sequences(seeded)}
+    assert any(other[:12] in s for s in seeds)  # background got a template
+
+    low_seed = build_assembly(
+        reads,
+        _meta(),
+        min_template_reads=1,
+        trust_max_length=12,
+        trust_scaffold="low-seed",
+    )
+    seqs = [s for s, _ in assembly_sequences(low_seed)]
+    assert not any(other[:12] in s for s in seqs)  # no untrusted-only template
+    assert any(s.startswith(TRUTH[:12]) and len(s) > 12 for s in seqs)
+
+
+def test_trust_length_pct_sets_the_cut_from_the_data():
+    """The length cut can be taken from a percentile of the run's own read
+    lengths, so it adapts to the digest instead of being hard-coded."""
+    short = [_make_read(TRUTH[:12], src=f"s{i}", charge=2) for i in range(8)]
+    mutant = TRUTH[:5] + "M" + TRUTH[6:]
+    long_bad = [_make_read(mutant, src=f"l{i}", charge=2) for i in range(2)]
+    asm = build_assembly(
+        short + long_bad,
+        _meta(),
+        min_template_reads=1,
+        trust_length_pct=60,  # -> cut at 12 residues here
+        trust_scaffold="low-only",
+    )
+    # the long reads no longer extend the template past the trusted core
+    assert len(asm.consensus(0)[0]) == 12
+    assert asm.depth_hi[0].sum() > 0  # ... but they did recruit and vote
+
+
+def test_load_profiles_charge_range_and_read_charge(tmp_path):
+    """load_profiles carries the precursor charge onto each Read and can
+    restrict to a charge range (for per-charge-state model mixing)."""
+    from borgonovo.assembly import load_profiles
+
+    V = len(VOCAB)
+    seqs = ["ACDEFGHKLM", "MLKHGFEDCA"]
+    charges = [2, 6]
+    profiles = []
+    for s in seqs:
+        P = np.zeros((len(s), V), dtype=np.float32)
+        for i, ch in enumerate(s):
+            P[i, CH2I[ch]] = 1.0
+        profiles.append(P)
+    path = tmp_path / "p.npz"
+    np.savez(
+        path,
+        profiles_concat=np.concatenate(profiles),
+        lengths=np.array([len(s) for s in seqs], dtype=np.int32),
+        peak_file=np.array(["f.mzML", "f.mzML"]),
+        scan_id=np.array(["1", "2"]),
+        precursor_mz=np.array([500.0, 400.0]),
+        precursor_charge=np.array(charges, dtype=np.int32),
+        precursor_mass=np.array([1000.0, 2400.0]),
+        token_masses=MASSES,
+        vocab_tokens=VOCAB.astype(str),
+        stop_int=np.int32(10),
+        decoding_order="N_to_C",
+    )
+    reads, _meta_out = load_profiles([str(path)])
+    assert [r.charge for r in reads] == charges
+    low, _ = load_profiles([str(path)], max_charge=4)
+    high, _ = load_profiles([str(path)], min_charge=5)
+    assert [r.charge for r in low] == [2]
+    assert [r.charge for r in high] == [6]
 
 
 def test_gapped_recruit_still_reconstructs_truth():

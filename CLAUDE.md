@@ -79,18 +79,66 @@ driven by a pluggable **backend** (default casanovo).
 ### Key data structures (`assembly.py`)
 
 - `Read` — one spectrum's N→C profile (`profile` (L,vocab), `cum_mass`,
-  `precursor_mass`, `src`).
-- `Assembly` — `dist[t]` (L_t, V) summed-softmax per column, `depth[t]`,
+  `precursor_mass`, `src`, `charge`).
+- `Assembly` — `dist[t]` (L_t, V) summed-softmax per column, `depth[t]`
+  (+ `depth_lo`/`depth_hi`/`wdepth` trust-tier bookkeeping),
   `placements: src -> (template_id, c0, c1)`. `consensus(tid,
-  min_depth_frac)`, `column_prior(tid, col)`.
+  min_depth_frac, min_depth_abs, weighted_depth)`, `column_prior(tid, col)`.
 - `build_assembly(reads, meta, closure_ppm=50, gapped=False,
-  mass_aware=False, ...)`, `assembly_sequences(assembly,
-  min_depth_frac=0.0)`, `save_assembly` / `load_assembly`, `best_align`
+  mass_aware=False, trust_*, ...)`, `assembly_sequences(assembly,
+  min_depth_frac=0.0, min_depth_abs=0.0)`, `save_assembly` /
+  `load_assembly`, `best_align`
   (ungapped) / `mass_align` (banded + isobaric-block re-anchor, votes only
   single diagonals) / `gapped_align` (now a thin alias for
   `mass_align(kmax=1)` — the isobaric-block move disabled; the dedicated
   `_gapped_align_fill` DP was removed, both share `_mass_align_fill`),
   `mass_block_accuracy(contig, references)` → `(aa_id, mass_acc)`.
+
+### Read trust tiers: long reads may vote, but must not define templates
+
+Widening the profiling charge gate (`z<=4` → `z<=10`) buys coverage and
+costs identity. Measured on the 7-protein panel (158k reads, references
+used only to score — `notes/read-trust-length-vs-charge.md`), the cause is
+**peptide length, not charge**: length explains 12.8% of per-read identity
+variance vs charge 5.8%, and *at fixed length* higher charge is often the
+better read (at 36-50 aa: 0.178 for z=2 → 0.332 for z=7). z>=5 only looks
+bad because those reads are 2.7x longer. Reads >25 aa are 27% of reads but
+cast 51% of all column votes.
+
+Down-weighting those votes does essentially nothing (<0.005 on every panel
+metric, any weight, either criterion): per-column correctness *rises* with
+untrusted vote share and is governed by depth instead — the consensus is
+robust to noisy voters. The damage is in **template formation**: long reads
+found and extend contigs (including background/carry-over peptides), and
+that extra low-identity material is what drags the score. So the mechanism
+is a tier that changes *scaffold eligibility*, not vote weight:
+
+- `trust_max_length` / `trust_length_pct` (percentile of this run's read
+  lengths) / `trust_max_charge` mark the untrusted tier;
+- `trust_scaffold`: `all` (default, legacy) | `low-first` | `low-seed`
+  (untrusted reads may extend a trusted template, never found one) |
+  `low-only` (untrusted reads only recruit into the finished scaffold);
+- `trust_weight`/`trust_mode`/`trust_tau` down-weight untrusted votes
+  (adaptive = full weight where no trusted read reaches, decaying to the
+  floor as trusted depth grows). Kept because it is the natural knob to
+  reach for, but **1.0 (off) is the recommended setting** — it is the
+  scaffold restriction that carries the whole gain;
+- `min_depth_abs` — absolute (not median-relative) column depth floor.
+
+Panel result (means over 6 proteins, model A): the previous operating
+points `z<=4`/prune 0.4 (0.653 fixedAA, 80.3% cov) and `z<=10`/prune 0.4
+(0.631, 81.6%) are both dominated by `--trust-length-pct 60
+--trust-scaffold low-only --prune-frac 0.2` → **0.699 / 0.775 / 81.1%**
+(and 0.689 / 82.5% at prune 0). The whole coverage-accuracy frontier moves
+up 0.03-0.06 fixedAA at matched coverage; max coverage rises 83.5 → 85.5%
+via `low-seed`. Replicated on the second 48k checkpoint. Accuracy improves
+for all six proteins; coverage falls for APOA4 (-4.3 pt) and Herceptin
+(-0.8), which genuinely need their long peptides — `low-seed` is the
+compromise there.
+
+`load_profiles(min_charge=, max_charge=)` additionally allows pooling
+profiles decoded by **different models per charge state**; with the two
+sibling 48k checkpoints this gave no gain (0.628/0.643 vs 0.631/0.641).
 
 ### Mass-aware accuracy: the local-reanchoring idea (design note)
 

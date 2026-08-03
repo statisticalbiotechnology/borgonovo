@@ -136,6 +136,26 @@ MASS_BAND = 8
 LOWCPLX_FRAC = 0.55
 LOWCPLX_RUN = 5
 
+# -- Read trust tiers (charge/length-weighted consensus voting) -------------
+# Not every read deserves an equal vote. Highly charged and/or long
+# precursors are decoded far less accurately (on the 7-protein panel the
+# z>=5 spectra are ~11% of the reads but ~25% of all column votes, because
+# they are ~2.7x longer), yet the plain summed-softmax vote counts each of
+# their residues exactly like a residue from a clean 2+ tryptic-length read.
+# A read is assigned to the *untrusted* tier when its charge exceeds
+# ``trust_max_charge`` and/or its length exceeds ``trust_max_length``, and
+# its votes are then scaled by a weight <= 1 (see
+# :meth:`_TemplateStore.hi_weight_for`). ``None``/``0`` disables a criterion;
+# ``trust_weight = 1`` disables the whole mechanism (the historical
+# behaviour, still the default).
+TRUST_WEIGHT = 1.0
+# Trusted depth scale of the *adaptive* mode: at a column with ``d`` trusted
+# votes the untrusted tier is scaled by w + (1-w)*exp(-d/tau), i.e. full
+# trust where no conventional read reaches (coverage is never sacrificed)
+# decaying to the floor ``w`` once the column is carried by conventional
+# reads. tau ~ 8 puts the half-way point at ~5 trusted votes.
+TRUST_TAU = 8.0
+
 
 # ---------------------------------------------------------------------------
 # Small helpers.
@@ -191,6 +211,7 @@ class Read:
     cum_mass: np.ndarray  # (L+1,) observed cumulative residue mass, N→C
     precursor_mass: float  # measured neutral mass for this read
     src: str  # peak_file::scan_id
+    charge: int = 0  # measured precursor charge (0 = unknown)
 
     @property
     def length(self) -> int:
@@ -220,6 +241,14 @@ class Assembly:
     token_masses: np.ndarray  # (V,) observed monoisotopic masses
     decoding_order: str  # "C_to_N" or "N_to_C"
     placements: Dict[str, Tuple[int, int, int]] = field(default_factory=dict)
+    # Trust-tier bookkeeping (see TRUST_WEIGHT): per-column trusted /
+    # untrusted read counts and the tier-weighted ("effective") depth that
+    # actually backs the vote. Empty on assemblies built without tiering,
+    # in which case ``depth_lo`` falls back to ``depth`` and ``wdepth`` to
+    # ``depth`` as float.
+    depth_lo: List[np.ndarray] = field(default_factory=list)
+    depth_hi: List[np.ndarray] = field(default_factory=list)
+    wdepth: List[np.ndarray] = field(default_factory=list)
     # Lazy per-template column-normalised prior cache: dist[tid] row-summed
     # to 1.0, computed once and reused across the many (spectrum, step)
     # ``column_prior`` calls a re-decode makes (the dist is fixed once an
@@ -232,8 +261,21 @@ class Assembly:
     def n_templates(self) -> int:
         return len(self.dist)
 
+    def column_depth(self, tid: int, weighted: bool = False) -> np.ndarray:
+        """Per-column depth of template ``tid``: raw read counts, or the
+        tier-weighted effective depth when ``weighted`` (untrusted reads
+        counted by their vote weight; falls back to the raw counts on
+        assemblies built without trust tiering)."""
+        if weighted and tid < len(self.wdepth):
+            return self.wdepth[tid]
+        return self.depth[tid]
+
     def consensus(
-        self, tid: int, min_depth_frac: float = 0.0
+        self,
+        tid: int,
+        min_depth_frac: float = 0.0,
+        weighted_depth: bool = False,
+        min_depth_abs: float = 0.0,
     ) -> Tuple[str, np.ndarray]:
         """Base-residue consensus string + per-residue confidence (the
         normalised winning-token probability) for template ``tid``.
@@ -242,18 +284,26 @@ class Assembly:
         below this fraction of the template's median nonzero depth — these
         are the low-coverage misframed tails/insertions that drag accuracy
         (empirically +0.05 AA identity / +9pt LC coverage on Herceptin at
-        0.4)."""
+        0.4). ``weighted_depth`` prunes on the trust-weighted depth
+        instead, so a column carried only by down-weighted untrusted reads
+        is judged by the evidence that actually backs it.
+        ``min_depth_abs`` adds an *absolute* depth floor (columns below it
+        are dropped whatever the template's median), which is what the
+        per-column diagnostic actually selects on: correctness rises
+        monotonically with depth, and a depth-relative floor alone lets a
+        thin template keep thin columns."""
         d = self.dist[tid]
         if d.shape[0] == 0:
             return "", np.zeros(0, dtype=np.float32)
         tot = d.sum(axis=1)
         toks = d.argmax(axis=1)
-        dep = self.depth[tid]
+        dep = self.column_depth(tid, weighted_depth)
         thr = 1.0
         if min_depth_frac > 0:
             nz = dep[dep > 0]
             if nz.size:
                 thr = max(1.0, min_depth_frac * float(np.median(nz)))
+        thr = max(thr, float(min_depth_abs))
         chars: List[str] = []
         conf: List[float] = []
         for col in range(d.shape[0]):
@@ -344,11 +394,19 @@ def load_profiles(
     npz_paths: Sequence[str],
     max_charge: int | None = None,
     neutralize_precursor_mass: bool = False,
+    min_charge: int | None = None,
 ) -> Tuple[List[Read], dict]:
     """Load one or more profile ``.npz`` files into a flat list of
     N→C-oriented :class:`Read` objects.
 
     All inputs must share the same vocabulary and decoding direction.
+
+    ``min_charge``/``max_charge`` restrict the loaded reads to a precursor
+    charge *range*. The pair makes it possible to pool profiles decoded by
+    **different models per charge state** — load one model's ``.npz`` with
+    ``max_charge=4`` and a high-charge specialist's with ``min_charge=5``
+    and concatenate the two read lists (the vocab/token-mass/decoding-order
+    checks still guarantee the profiles are mutually comparable).
     """
     reads: List[Read] = []
     meta: dict = {}
@@ -369,12 +427,13 @@ def load_profiles(
             precursor_mass = (
                 d["precursor_mz"].astype(np.float64) - proton
             ) * d["precursor_charge"].astype(np.float64)
-        if max_charge is not None:
-            if "precursor_charge" not in d:
-                raise ValueError(
-                    f"profile file lacks precursor_charge: {path}"
-                )
+        if "precursor_charge" in d:
             precursor_charge = d["precursor_charge"].astype(np.int64)
+        elif max_charge is not None or min_charge is not None:
+            raise ValueError(f"profile file lacks precursor_charge: {path}")
+        else:
+            # Pre-charge profiles: unknown charge, never tiered as untrusted.
+            precursor_charge = np.zeros(len(lengths), dtype=np.int64)
 
         if not meta:
             meta = dict(
@@ -404,6 +463,8 @@ def load_profiles(
         for i in range(len(lengths)):
             if max_charge is not None and precursor_charge[i] > max_charge:
                 continue
+            if min_charge is not None and precursor_charge[i] < min_charge:
+                continue
             a, b = offsets[i], offsets[i + 1]
             prof = P[a:b]
             if prof.shape[0] == 0:
@@ -419,6 +480,7 @@ def load_profiles(
                     cum_mass=cum,
                     precursor_mass=float(precursor_mass[i]),
                     src=f"{peak_files[i]}::{scan_ids[i]}",
+                    charge=int(precursor_charge[i]),
                 )
             )
     return reads, meta
@@ -887,9 +949,26 @@ def mass_block_accuracy(
 
 class _TemplateStore:
     """Growable consensus templates voting full-vocabulary softmax rows,
-    indexed by base-residue k-mers for candidate lookup."""
+    indexed by base-residue k-mers for candidate lookup.
 
-    def __init__(self, vocab: np.ndarray):
+    Votes are accumulated in **two tiers**: ``cols`` holds the trusted
+    (conventional-spectrum) votes and ``cols_hi`` the untrusted ones (long
+    and/or highly charged precursors — see :data:`TRUST_WEIGHT`). Every
+    consensus read-out combines them as ``cols + w * cols_hi`` with a
+    per-column ``w`` from :meth:`hi_weight_for`, so an untrusted read can
+    still *carry* a column no conventional read reaches (coverage) without
+    out-voting conventional reads where they exist (accuracy). With
+    ``trust_weight = 1`` the two tiers are simply summed, which is exactly
+    the historical single-tier behaviour.
+    """
+
+    def __init__(
+        self,
+        vocab: np.ndarray,
+        trust_weight: float = TRUST_WEIGHT,
+        trust_mode: str = "adaptive",
+        trust_tau: float = TRUST_TAU,
+    ):
         self.vocab = vocab
         self.V = len(vocab)
         # base residue per token, I→L folded, '' for non-residues.
@@ -903,11 +982,16 @@ class _TemplateStore:
         )
         self.cols: List[List[np.ndarray]] = []  # per template, per col (V,)
         self.depth: List[List[int]] = []
+        self.cols_hi: List[List[np.ndarray]] = []  # untrusted-tier votes
+        self.depth_hi: List[List[int]] = []
         self.cons: List[np.ndarray] = []  # per template base-int consensus
         self.nread: List[int] = []
         self.kindex: Dict[str, set] = defaultdict(set)
         self.gapped: bool = False  # use gapped recruit alignment
         self.mass_aware: bool = False  # use isobaric-aware recruit alignment
+        self.trust_weight = float(trust_weight)
+        self.trust_mode = str(trust_mode)
+        self.trust_tau = float(trust_tau)
         # Monoisotopic mass per base-residue int (I→L already folded), for
         # the mass-aware recruit aligner's equal-mass block move.
         self.aa_mass = np.array(
@@ -932,13 +1016,52 @@ class _TemplateStore:
             return None
         return bint, read.profile[mask].astype(np.float64)
 
+    # -- tier combination ---------------------------------------------------
+
+    def hi_weight_for(self, depth_lo):
+        """Vote weight of the untrusted tier at a column already carrying
+        ``depth_lo`` trusted votes (scalar or array in, same shape out).
+
+        ``fixed`` mode ignores the trusted depth (a flat discount);
+        ``adaptive`` starts at 1.0 where no conventional read reaches the
+        column and decays towards the ``trust_weight`` floor as trusted
+        votes accumulate — "down-vote the unconventional spectra *when
+        conventional ones are available*"."""
+        w = self.trust_weight
+        if w >= 1.0:
+            return 1.0
+        if self.trust_mode == "fixed":
+            return w
+        d = np.asarray(depth_lo, dtype=np.float64)
+        out = w + (1.0 - w) * np.exp(-d / self.trust_tau)
+        return float(out) if out.ndim == 0 else out
+
+    def combined_col(self, tid: int, c: int) -> np.ndarray:
+        """Tier-combined vote vector of one column."""
+        lo = self.cols[tid][c]
+        dh = self.depth_hi[tid][c]
+        if dh <= 0:
+            return lo
+        return (
+            lo + self.hi_weight_for(self.depth[tid][c]) * self.cols_hi[tid][c]
+        )
+
+    def eff_depth(self, tid: int, c: int) -> float:
+        """Tier-combined (effective) read depth of one column."""
+        dh = self.depth_hi[tid][c]
+        if dh <= 0:
+            return float(self.depth[tid][c])
+        return float(
+            self.depth[tid][c] + self.hi_weight_for(self.depth[tid][c]) * dh
+        )
+
     # -- consensus / index --------------------------------------------------
 
     def _consensus(self, tid: int) -> np.ndarray:
         out = np.full(len(self.cols[tid]), -1, dtype=np.int16)
-        for c, vec in enumerate(self.cols[tid]):
-            if self.depth[tid][c] > 0:
-                out[c] = self.tok2base[int(vec.argmax())]
+        for c in range(len(self.cols[tid])):
+            if self.depth[tid][c] > 0 or self.depth_hi[tid][c] > 0:
+                out[c] = self.tok2base[int(self.combined_col(tid, c).argmax())]
         return out
 
     def _cons_str(self, ci: np.ndarray) -> str:
@@ -978,10 +1101,17 @@ class _TemplateStore:
 
     # -- mutation -----------------------------------------------------------
 
-    def new_template(self, bint: np.ndarray, prows: np.ndarray) -> int:
+    def new_template(
+        self, bint: np.ndarray, prows: np.ndarray, untrusted: bool = False
+    ) -> int:
         tid = len(self.cols)
-        self.cols.append([prows[i].copy() for i in range(len(bint))])
-        self.depth.append([1] * len(bint))
+        n = len(bint)
+        rows = [prows[i].copy() for i in range(n)]
+        zeros = [np.zeros(self.V) for _ in range(n)]
+        self.cols.append(zeros if untrusted else rows)
+        self.cols_hi.append(rows if untrusted else zeros)
+        self.depth.append([0 if untrusted else 1] * n)
+        self.depth_hi.append([1 if untrusted else 0] * n)
         self.nread.append(1)
         self.cons.append(bint.copy())
         self.reindex(tid)
@@ -995,23 +1125,28 @@ class _TemplateStore:
         prows: np.ndarray,
         allow_extend: bool = True,
         touch: bool = True,
+        untrusted: bool = False,
     ) -> Tuple[int, int]:
         """Vote a read into template ``tid`` at column ``off``. Returns the
         (c0, c1) N→C column span of the read (before clipping)."""
         if touch and allow_extend:
             self.deindex(tid)
-        cols = self.cols[tid]
-        depth = self.depth[tid]
+        cols = self.cols_hi[tid] if untrusted else self.cols[tid]
+        depth = self.depth_hi[tid] if untrusted else self.depth[tid]
         if allow_extend:
             if off < 0:
                 pre = -off
-                cols[:0] = [np.zeros(self.V) for _ in range(pre)]
-                depth[:0] = [0] * pre
+                for lst in (self.cols[tid], self.cols_hi[tid]):
+                    lst[:0] = [np.zeros(self.V) for _ in range(pre)]
+                for lst in (self.depth[tid], self.depth_hi[tid]):
+                    lst[:0] = [0] * pre
                 off = 0
             need = off + len(bint) - len(cols)
             if need > 0:
-                cols.extend(np.zeros(self.V) for _ in range(need))
-                depth.extend([0] * need)
+                for lst in (self.cols[tid], self.cols_hi[tid]):
+                    lst.extend(np.zeros(self.V) for _ in range(need))
+                for lst in (self.depth[tid], self.depth_hi[tid]):
+                    lst.extend([0] * need)
         c0, c1 = off, off + len(bint) - 1
         for i in range(len(bint)):
             col = off + i
@@ -1032,12 +1167,13 @@ class _TemplateStore:
         pairs: List[Tuple[int, int]],
         prows: np.ndarray,
         touch: bool = True,
+        untrusted: bool = False,
     ) -> Tuple[int, int]:
         """Vote a read into template ``tid`` using an explicit gapped
         alignment (list of ``(read_idx, template_col)`` pairs). Columns are
         never created (no-extension); insertions/deletions are not voted."""
-        cols = self.cols[tid]
-        depth = self.depth[tid]
+        cols = self.cols_hi[tid] if untrusted else self.cols[tid]
+        depth = self.depth_hi[tid] if untrusted else self.depth[tid]
         used = []
         for ri, col in pairs:
             if 0 <= col < len(cols):
@@ -1057,6 +1193,7 @@ class _TemplateStore:
         allow_new: bool,
         allow_extend: bool = True,
         touch: bool = True,
+        untrusted: bool = False,
     ) -> Optional[Tuple[int, int, int]]:
         """Align to the best candidate template and vote in (or seed a new
         template). Returns ``(tid, c0, c1)`` or ``None``.
@@ -1093,10 +1230,12 @@ class _TemplateStore:
                 if best is None or idn > best[2]:
                     best = (tid, pairs, idn)
             if best is not None and best[2] >= thresh:
-                c0, c1 = self.add_mapping(best[0], best[1], prows, touch=touch)
+                c0, c1 = self.add_mapping(
+                    best[0], best[1], prows, touch=touch, untrusted=untrusted
+                )
                 return best[0], c0, c1
             if allow_new:
-                tid = self.new_template(bint, prows)
+                tid = self.new_template(bint, prows, untrusted=untrusted)
                 return tid, 0, len(bint) - 1
             return None
 
@@ -1113,10 +1252,11 @@ class _TemplateStore:
                 prows,
                 allow_extend=allow_extend,
                 touch=touch,
+                untrusted=untrusted,
             )
             return best[0], c0, c1
         if allow_new:
-            tid = self.new_template(bint, prows)
+            tid = self.new_template(bint, prows, untrusted=untrusted)
             return tid, 0, len(bint) - 1
         return None
 
@@ -1138,6 +1278,14 @@ def build_assembly(
     iters: int = RECRUIT_ITERS,
     gapped: bool = False,
     mass_aware: bool = False,
+    trust_max_charge: Optional[int] = None,
+    trust_max_length: Optional[int] = None,
+    trust_length_pct: Optional[float] = None,
+    trust_weight: float = TRUST_WEIGHT,
+    trust_mode: str = "adaptive",
+    trust_tau: float = TRUST_TAU,
+    trust_scaffold: str = "all",
+    t_recruit_untrusted: Optional[float] = None,
 ) -> Assembly:
     """Build consensus templates by template-guided iterative bootstrap.
 
@@ -1152,6 +1300,26 @@ def build_assembly(
     differently from the template (Q vs GA, …) stay in-frame and abstain at
     the ambiguous column rather than frame-shift or mis-vote it. It takes
     precedence over ``gapped``. Returns an :class:`Assembly`.
+
+    **Read trust tiers.** A read is *untrusted* when its precursor charge
+    exceeds ``trust_max_charge`` and/or its decoded length exceeds
+    ``trust_max_length`` (either criterion alone suffices; ``None`` disables
+    that criterion). Untrusted reads vote with weight ``trust_weight`` — in
+    ``"adaptive"`` mode softened to ``w + (1-w)*exp(-d/trust_tau)`` at a
+    column with ``d`` trusted votes, so they carry full weight exactly where
+    no conventional read reaches (coverage) and are discounted where
+    conventional reads are available (accuracy). ``trust_weight = 1``
+    (default) is the historical unweighted behaviour.
+    ``trust_scaffold`` controls who may *seed/extend* templates:
+    ``"all"`` (default), ``"low-first"`` (trusted reads lay the scaffold
+    down first, untrusted ones may then extend it), ``"low-seed"``
+    (untrusted reads may extend a trusted template but never start one) or
+    ``"low-only"`` (untrusted reads only recruit into the finished
+    scaffold). This is the knob that matters: on the 7-protein panel the
+    accuracy cost of long reads comes almost entirely from the templates
+    they *found*, not from the votes they cast.
+    ``t_recruit_untrusted`` optionally raises the placement identity floor
+    for untrusted reads.
     """
     vocab = meta["vocab"]
     token_masses = np.asarray(meta["token_masses"], dtype=np.float64)
@@ -1167,7 +1335,7 @@ def build_assembly(
     if not reads:
         return empty
 
-    store = _TemplateStore(vocab)
+    store = _TemplateStore(vocab, trust_weight, trust_mode, trust_tau)
 
     # Encode every read once; remember which are scaffold-eligible (clean).
     clean_src: set = set()
@@ -1175,27 +1343,87 @@ def build_assembly(
         kept, _dropped, _off = filter_by_closure(reads, closure_ppm)
         clean_src = {r.src for r in kept}
 
-    encoded: List[Tuple[str, np.ndarray, np.ndarray, bool, float]] = []
+    if trust_length_pct is not None and 0 < trust_length_pct < 100:
+        # Data-driven length cut: the absolute residue count that separates
+        # "conventional" from "long" depends on the digest, so allow the
+        # threshold to be set as a percentile of this run's read lengths.
+        lens = np.array([r.length for r in reads], dtype=np.float64)
+        trust_max_length = int(np.percentile(lens, trust_length_pct))
+        logger.info(
+            "Trust length cut from percentile %.0f of read lengths: >%d "
+            "residues is untrusted",
+            trust_length_pct,
+            trust_max_length,
+        )
+
+    encoded: List[Tuple[str, np.ndarray, np.ndarray, bool, float, bool]] = []
     for r in reads:
         enc = store.encode_read(r)
         if enc is None:
             continue
         bint, prows = enc
         conf = float(prows.max(axis=1).mean())
-        encoded.append((r.src, bint, prows, r.src in clean_src, conf))
+        untrusted = (
+            trust_max_charge is not None
+            and trust_max_charge > 0
+            and r.charge > trust_max_charge
+        ) or (
+            trust_max_length is not None
+            and trust_max_length > 0
+            and len(bint) > trust_max_length
+        )
+        encoded.append(
+            (r.src, bint, prows, r.src in clean_src, conf, untrusted)
+        )
     if not encoded:
         return empty
+    n_untrusted = sum(1 for e in encoded if e[5])
     logger.info(
-        "Assembling %d usable reads (%d closure-clean) into templates",
+        "Assembling %d usable reads (%d closure-clean, %d untrusted tier "
+        "[charge>%s, len>%s], vote weight %.2f %s) into templates",
         len(encoded),
         sum(1 for e in encoded if e[3]),
+        n_untrusted,
+        trust_max_charge,
+        trust_max_length,
+        trust_weight,
+        trust_mode,
     )
 
     # -- scaffold: progressive consensus from the cleanest reads ----------
     scaffold_pool = [e for e in encoded if e[3]] or encoded
-    scaffold_pool = sorted(scaffold_pool, key=lambda e: -e[4])[:scaffold_topk]
-    for _src, bint, prows, _clean, _conf in scaffold_pool:
-        store.place(bint, prows, t_scaffold, allow_new=True)
+    if trust_scaffold in ("low-only", "low-seed"):
+        trusted_pool = [e for e in scaffold_pool if not e[5]]
+        if not trusted_pool:  # nothing trusted: fall back to everything
+            trusted_pool, trust_scaffold = scaffold_pool, "all"
+        untrusted_pool = [e for e in scaffold_pool if e[5]]
+        # Rank each tier separately so the untrusted reads cannot crowd the
+        # trusted ones out of the top-K.
+        scaffold_pool = sorted(trusted_pool, key=lambda e: -e[4])[
+            :scaffold_topk
+        ]
+        if trust_scaffold == "low-seed":
+            scaffold_pool += sorted(untrusted_pool, key=lambda e: -e[4])[
+                :scaffold_topk
+            ]
+    else:
+        scaffold_pool = sorted(scaffold_pool, key=lambda e: -e[4])[
+            :scaffold_topk
+        ]
+        if trust_scaffold == "low-first":
+            # Conventional reads lay the templates down first, so the young
+            # template a subsequent read is matched against is built from
+            # the cleaner tier; untrusted reads may then still extend it.
+            scaffold_pool.sort(key=lambda e: (e[5], -e[4]))
+    for _src, bint, prows, _clean, _conf, untrusted in scaffold_pool:
+        # "low-seed": an untrusted read may lengthen a template a trusted
+        # read already established (that extension is what carries coverage
+        # into long-peptide-only regions) but may not start one of its own,
+        # which is what spawns the long background contigs.
+        allow_new = not (untrusted and trust_scaffold == "low-seed")
+        store.place(
+            bint, prows, t_scaffold, allow_new=allow_new, untrusted=untrusted
+        )
 
     keep = [
         t
@@ -1206,10 +1434,12 @@ def build_assembly(
         logger.warning("Scaffold produced no template above support floor")
         return empty
     keep.sort(key=lambda t: -store.nread[t])
-    scaffold = _TemplateStore(vocab)
+    scaffold = _TemplateStore(vocab, trust_weight, trust_mode, trust_tau)
     for t in keep:
         scaffold.cols.append([c.copy() for c in store.cols[t]])
         scaffold.depth.append(list(store.depth[t]))
+        scaffold.cols_hi.append([c.copy() for c in store.cols_hi[t]])
+        scaffold.depth_hi.append(list(store.depth_hi[t]))
         scaffold.nread.append(store.nread[t])
         scaffold.cons.append(store.cons[t].copy())
     scaffold.refresh_consensus_and_index()
@@ -1223,48 +1453,73 @@ def build_assembly(
     # -- recruit: additive votes onto the fixed clean scaffold ------------
     base_cols = [[c.copy() for c in t] for t in scaffold.cols]
     base_depth = [list(d) for d in scaffold.depth]
+    base_cols_hi = [[c.copy() for c in t] for t in scaffold.cols_hi]
+    base_depth_hi = [list(d) for d in scaffold.depth_hi]
     base_nread = list(scaffold.nread)
     align_cons = [c.copy() for c in scaffold.cons]
     placements: Dict[str, Tuple[int, int, int]] = {}
     iters = max(1, iters)
     scaffold.gapped = gapped  # gapped recruit (scaffold stayed ungapped)
     scaffold.mass_aware = mass_aware  # isobaric-aware recruit (precedence)
+    t_hi = t_recruit if t_recruit_untrusted is None else t_recruit_untrusted
     for it in range(iters):
         scaffold.cols = [[c.copy() for c in t] for t in base_cols]
         scaffold.depth = [list(d) for d in base_depth]
+        scaffold.cols_hi = [[c.copy() for c in t] for t in base_cols_hi]
+        scaffold.depth_hi = [list(d) for d in base_depth_hi]
         scaffold.nread = list(base_nread)
         scaffold.cons = [c.copy() for c in align_cons]
         scaffold.refresh_index()
         record = it == iters - 1
-        n_placed = 0
-        for src, bint, prows, _clean, _conf in encoded:
+        n_placed = n_placed_hi = 0
+        for src, bint, prows, _clean, _conf, untrusted in encoded:
             res = scaffold.place(
                 bint,
                 prows,
-                t_recruit,
+                t_hi if untrusted else t_recruit,
                 allow_new=False,
                 allow_extend=False,
                 touch=False,
+                untrusted=untrusted,
             )
             if res is not None:
                 n_placed += 1
+                n_placed_hi += untrusted
                 if record:
                     placements[src] = res
         scaffold.refresh_consensus_and_index()
         align_cons = [c.copy() for c in scaffold.cons]
         logger.info(
-            "Recruit iter %d: %d/%d reads voted", it, n_placed, len(encoded)
+            "Recruit iter %d: %d/%d reads voted (%d untrusted tier)",
+            it,
+            n_placed,
+            len(encoded),
+            n_placed_hi,
         )
 
-    dist = [
-        (
-            np.stack(t).astype(np.float32)
-            if t
+    dist: List[np.ndarray] = []
+    for t in range(len(scaffold.cols)):
+        cols = [
+            scaffold.combined_col(t, c) for c in range(len(scaffold.cols[t]))
+        ]
+        dist.append(
+            np.stack(cols).astype(np.float32)
+            if cols
             else np.zeros((0, store.V), dtype=np.float32)
         )
-        for t in scaffold.cols
+    depth = [
+        np.asarray(lo, dtype=np.int32) + np.asarray(hi, dtype=np.int32)
+        for lo, hi in zip(scaffold.depth, scaffold.depth_hi)
     ]
-    depth = [np.asarray(d, dtype=np.int32) for d in scaffold.depth]
+    depth_lo = [np.asarray(d, dtype=np.int32) for d in scaffold.depth]
+    depth_hi = [np.asarray(d, dtype=np.int32) for d in scaffold.depth_hi]
+    wdepth = [
+        np.asarray(
+            [scaffold.eff_depth(t, c) for c in range(len(scaffold.cols[t]))],
+            dtype=np.float32,
+        )
+        for t in range(len(scaffold.cols))
+    ]
     return Assembly(
         dist=dist,
         depth=depth,
@@ -1272,6 +1527,9 @@ def build_assembly(
         token_masses=token_masses,
         decoding_order=order,
         placements=placements,
+        depth_lo=depth_lo,
+        depth_hi=depth_hi,
+        wdepth=wdepth,
     )
 
 
@@ -1284,6 +1542,8 @@ def assembly_sequences(
     assembly: Assembly,
     min_length: int = MIN_OVERLAP,
     min_depth_frac: float = 0.0,
+    weighted_depth: bool = False,
+    min_depth_abs: float = 0.0,
 ) -> List[Tuple[str, np.ndarray]]:
     """Per-template consensus sequences, longest first.
 
@@ -1294,7 +1554,12 @@ def assembly_sequences(
     """
     out: List[Tuple[str, np.ndarray]] = []
     for tid in range(assembly.n_templates):
-        seq, conf = assembly.consensus(tid, min_depth_frac=min_depth_frac)
+        seq, conf = assembly.consensus(
+            tid,
+            min_depth_frac=min_depth_frac,
+            weighted_depth=weighted_depth,
+            min_depth_abs=min_depth_abs,
+        )
         if len(seq) >= min_length:
             out.append((seq, conf))
     out.sort(key=lambda sc: -len(sc[0]))
@@ -1345,11 +1610,24 @@ def save_assembly(assembly: Assembly, path: str) -> None:
     place_c1 = np.array(
         [assembly.placements[s][2] for s in srcs], dtype=np.int64
     )
+
+    def _cat(arrays, dtype, fallback):
+        """Concatenate an optional per-template column array (empty when the
+        assembly predates / disables trust tiering -> fall back)."""
+        if not arrays or len(arrays) != len(assembly.dist):
+            return fallback.astype(dtype)
+        return np.concatenate(arrays).astype(dtype)
+
     np.savez_compressed(
         path,
         tmpl_lengths=lengths,
         dist_concat=dist_concat,
         depth_concat=depth_concat,
+        depth_lo_concat=_cat(assembly.depth_lo, np.int32, depth_concat),
+        depth_hi_concat=_cat(
+            assembly.depth_hi, np.int32, np.zeros_like(depth_concat)
+        ),
+        wdepth_concat=_cat(assembly.wdepth, np.float32, depth_concat),
         vocab_tokens=assembly.vocab,
         token_masses=assembly.token_masses,
         decoding_order=str(assembly.decoding_order),
@@ -1367,12 +1645,27 @@ def load_assembly(path: str) -> Assembly:
     dist_concat = d["dist_concat"]
     depth_concat = d["depth_concat"]
     offsets = np.concatenate([[0], np.cumsum(lengths)])
+    lo_concat = (
+        d["depth_lo_concat"] if "depth_lo_concat" in d else depth_concat
+    )
+    hi_concat = (
+        d["depth_hi_concat"]
+        if "depth_hi_concat" in d
+        else np.zeros_like(depth_concat)
+    )
+    w_concat = d["wdepth_concat"] if "wdepth_concat" in d else depth_concat
     dist: List[np.ndarray] = []
     depth: List[np.ndarray] = []
+    depth_lo: List[np.ndarray] = []
+    depth_hi: List[np.ndarray] = []
+    wdepth: List[np.ndarray] = []
     for t in range(len(lengths)):
         a, b = int(offsets[t]), int(offsets[t + 1])
         dist.append(dist_concat[a:b].astype(np.float32))
         depth.append(depth_concat[a:b].astype(np.int32))
+        depth_lo.append(lo_concat[a:b].astype(np.int32))
+        depth_hi.append(hi_concat[a:b].astype(np.int32))
+        wdepth.append(w_concat[a:b].astype(np.float32))
     placements: Dict[str, Tuple[int, int, int]] = {}
     for s, ti, c0, c1 in zip(
         d["place_src"], d["place_tid"], d["place_c0"], d["place_c1"]
@@ -1385,4 +1678,7 @@ def load_assembly(path: str) -> Assembly:
         token_masses=d["token_masses"].astype(np.float64),
         decoding_order=str(d["decoding_order"]),
         placements=placements,
+        depth_lo=depth_lo,
+        depth_hi=depth_hi,
+        wdepth=wdepth,
     )

@@ -346,6 +346,100 @@ def profile(
     help="Exclude saved profile reads above this effective precursor charge.",
 )
 @click.option(
+    "--min-charge",
+    type=int,
+    default=None,
+    help=(
+        "Exclude saved profile reads below this precursor charge. With "
+        "--max-charge this restricts an input set to a charge range, so "
+        "profiles decoded by different models per charge state can be "
+        "pooled in one assembly."
+    ),
+)
+@click.option(
+    "--trust-max-charge",
+    type=int,
+    default=None,
+    help=(
+        "Reads above this precursor charge vote with reduced weight "
+        "(--trust-weight) instead of being excluded. Combines with "
+        "--trust-max-length (either criterion makes a read untrusted)."
+    ),
+)
+@click.option(
+    "--trust-max-length",
+    type=int,
+    default=None,
+    help=(
+        "Reads longer than this (residues) are the untrusted tier. Length "
+        "is the strongest predictor of first-pass read accuracy (much "
+        "stronger than charge), so this is the criterion to reach for."
+    ),
+)
+@click.option(
+    "--trust-length-pct",
+    type=float,
+    default=None,
+    help=(
+        "Set --trust-max-length from a percentile of this run's read "
+        "lengths (e.g. 60 = the longest 40% are untrusted), so the cut "
+        "adapts to the digest instead of being hard-coded."
+    ),
+)
+@click.option(
+    "--trust-weight",
+    type=float,
+    default=1.0,
+    show_default=True,
+    help=(
+        "Vote weight of untrusted reads (1 = no down-weighting). The "
+        "consensus of a column is the argmax of trusted + w * untrusted "
+        "votes."
+    ),
+)
+@click.option(
+    "--trust-mode",
+    type=click.Choice(["adaptive", "fixed"]),
+    default="adaptive",
+    show_default=True,
+    help=(
+        "adaptive: an untrusted read keeps full weight where no trusted "
+        "read covers the column and decays to --trust-weight as trusted "
+        "depth grows (coverage kept, accuracy protected). fixed: flat "
+        "discount everywhere."
+    ),
+)
+@click.option(
+    "--trust-tau",
+    type=float,
+    default=8.0,
+    show_default=True,
+    help="Trusted-depth scale of the adaptive down-weighting.",
+)
+@click.option(
+    "--trust-scaffold",
+    type=click.Choice(["all", "low-first", "low-seed", "low-only"]),
+    default="all",
+    show_default=True,
+    help=(
+        "Which reads may seed/extend scaffold templates: all, trusted "
+        "first (untrusted may still seed), low-seed (untrusted may extend "
+        "a trusted template but never start one), or trusted only."
+    ),
+)
+@click.option(
+    "--trust-recruit-thresh",
+    type=float,
+    default=None,
+    help="Placement identity floor for untrusted reads (default: same).",
+)
+@click.option(
+    "--prune-weighted-depth/--prune-raw-depth",
+    default=False,
+    show_default=True,
+    help="Apply --prune-frac to the trust-weighted depth, not read counts.",
+)
+@click.option(
     "--neutralize-precursor-mass/--use-stored-precursor-mass",
     default=False,
     show_default=True,
@@ -366,6 +460,16 @@ def assemble(
     gapped: bool,
     mass_aware: bool,
     max_charge: Optional[int],
+    min_charge: Optional[int],
+    trust_max_charge: Optional[int],
+    trust_max_length: Optional[int],
+    trust_length_pct: Optional[float],
+    trust_weight: float,
+    trust_mode: str,
+    trust_tau: float,
+    trust_scaffold: str,
+    trust_recruit_thresh: Optional[float],
+    prune_weighted_depth: bool,
     neutralize_precursor_mass: bool,
 ) -> None:
     """Template-bootstrap assembly over first-pass profiles.
@@ -406,9 +510,12 @@ def assemble(
         paths,
         max_charge=max_charge,
         neutralize_precursor_mass=neutralize_precursor_mass,
+        min_charge=min_charge,
     )
     if max_charge is not None:
         logger.info("Applied effective profile charge cap <= %d", max_charge)
+    if min_charge is not None:
+        logger.info("Applied effective profile charge floor >= %d", min_charge)
     if neutralize_precursor_mass:
         logger.info("Recomputed neutral precursor masses from m/z and charge")
     logger.info(
@@ -420,6 +527,14 @@ def assemble(
         closure_ppm=closure_ppm if closure_ppm > 0 else None,
         gapped=gapped,
         mass_aware=mass_aware,
+        trust_max_charge=trust_max_charge,
+        trust_max_length=trust_max_length,
+        trust_length_pct=trust_length_pct,
+        trust_weight=trust_weight,
+        trust_mode=trust_mode,
+        trust_tau=trust_tau,
+        trust_scaffold=trust_scaffold,
+        t_recruit_untrusted=trust_recruit_thresh,
     )
     save_assembly(assembly, str(consensus_path))
     logger.info(
@@ -427,7 +542,11 @@ def assemble(
         assembly.n_templates,
         consensus_path,
     )
-    seqs = assembly_sequences(assembly, min_depth_frac=prune_frac)
+    seqs = assembly_sequences(
+        assembly,
+        min_depth_frac=prune_frac,
+        weighted_depth=prune_weighted_depth,
+    )
     with open(bestpath_path, "w") as fh:
         for k, (seq, conf) in enumerate(seqs):
             mean_conf = float(np.mean(conf)) if conf.size else 0.0

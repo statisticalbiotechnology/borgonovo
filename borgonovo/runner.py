@@ -249,13 +249,24 @@ class BorgonovoRunner(ModelRunner):
         gapped: bool = False,
         mass_aware: bool = False,
         prune_frac: float = 0.0,
+        max_charge: Optional[int] = None,
+        trust_max_length: Optional[int] = None,
+        trust_length_pct: Optional[float] = None,
+        trust_max_charge: Optional[int] = None,
+        trust_scaffold: str = "all",
+        min_depth_abs: float = 0.0,
     ) -> None:
         """Build consensus templates from first-pass profiles and serialise
         the assembly. Optionally write the per-template consensus contigs
         to a FASTA. Pure data stage — no model required (call without an
-        instance: ``BorgonovoRunner.assemble(...)``)."""
+        instance: ``BorgonovoRunner.assemble(...)``).
+
+        The ``trust_*`` arguments mirror the ``borgonovo assemble`` flags:
+        they mark long (and/or highly charged) reads as the untrusted tier
+        and, via ``trust_scaffold``, keep them from founding/extending
+        templates while still letting them recruit and vote."""
         paths = list(profile_paths)
-        reads, meta = load_profiles(paths)
+        reads, meta = load_profiles(paths, max_charge=max_charge)
         logger.info(
             "Assembling %d reads from %d profile file(s)",
             len(reads),
@@ -267,6 +278,10 @@ class BorgonovoRunner(ModelRunner):
             closure_ppm=closure_ppm if (closure_ppm or 0) > 0 else None,
             gapped=gapped,
             mass_aware=mass_aware,
+            trust_max_length=trust_max_length,
+            trust_length_pct=trust_length_pct,
+            trust_max_charge=trust_max_charge,
+            trust_scaffold=trust_scaffold,
         )
         save_assembly(assembly, consensus_path)
         logger.info(
@@ -275,7 +290,11 @@ class BorgonovoRunner(ModelRunner):
             consensus_path,
         )
         if fasta_path is not None:
-            seqs = assembly_sequences(assembly, min_depth_frac=prune_frac)
+            seqs = assembly_sequences(
+                assembly,
+                min_depth_frac=prune_frac,
+                min_depth_abs=min_depth_abs,
+            )
             with open(fasta_path, "w") as fh:
                 for k, (seq, conf) in enumerate(seqs):
                     mean_conf = float(np.mean(conf)) if conf.size else 0.0
