@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(curl -s -m 30 \"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&term=10.1074%2Fmcp.M111.015768%5Bdoi%5D\")",
+      "Bash(curl -s -m 30 \"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json&id=22798507,22186716,22493177\")",
+      "Bash(python3 -c ' *)"
+    ]
+  }
+}
