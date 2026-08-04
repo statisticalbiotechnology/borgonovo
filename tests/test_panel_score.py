@@ -8,6 +8,7 @@ import pytest
 
 from borgonovo.panel_score import (
     best_window,
+    dedupe_chains,
     fold,
     format_table,
     read_fasta,
@@ -99,14 +100,54 @@ def test_contig_is_assigned_to_its_best_reference():
 
 
 def test_uncovered_chain_excluded_by_default_included_with_all_chains():
+    """The flag acts on genuinely distinct chains, covered or not."""
+    other = "WYWYWYWYWYWYWYWYWYWY"
+    refs = {"hc": REF, "lc": other}
+    contigs = [REF[:10]]
+    default = score_protein(contigs, refs)
+    every = score_protein(contigs, refs, all_chains=True)
+    assert default["reflen"] == len(REF)
+    assert every["reflen"] == len(REF) + len(other)
+    assert every["coverage"] < default["coverage"]
+
+
+def test_terminal_variant_chains_collapse_onto_the_longest():
+    """trastuzumab ships its heavy chain with and without a C-terminal K.
+
+    The two are one chain, not two, so only the longer enters the
+    denominator - even under ``all_chains``, which is about *uncovered*
+    chains rather than redundant ones.
+    """
     refs = {"hc": REF, "hc_plus_k": REF + "K"}
     contigs = [REF[:10]]
     default = score_protein(contigs, refs)
     every = score_protein(contigs, refs, all_chains=True)
-    # ties resolve to the first chain in file order, so only "hc" is covered
-    assert default["reflen"] == len(REF)
-    assert every["reflen"] == len(REF) + len(REF) + 1
-    assert every["coverage"] < default["coverage"]
+    assert default["reflen"] == len(REF) + 1
+    assert every["reflen"] == len(REF) + 1
+
+
+def test_redundant_chain_does_not_halve_coverage():
+    """Regression: both variants attracting contigs must not double the
+    denominator (96.4% -> 60.5% on 9-protease trastuzumab)."""
+    refs = {"hc": REF, "hc_plus_k": REF + "K"}
+    # one contig stops short of the C-terminus (matches either variant),
+    # one runs through it (matches only the +K variant)
+    contigs = [REF[:20], REF[18:] + "K"]
+    row = score_protein(contigs, refs)
+    assert row["reflen"] == len(REF) + 1
+    assert row["coverage"] == pytest.approx(100.0)
+
+
+def test_distinct_chains_are_never_merged():
+    """A light chain is not a redundant variant of a heavy chain."""
+    refs = {"hc": REF, "lc": "WYWYWYWYWYWYWYWYWYWY"}
+    assert len(dedupe_chains(refs)) == 2
+
+
+def test_short_chain_that_is_a_subsequence_survives():
+    """Only near-equal-length containment is redundancy."""
+    refs = {"long": REF, "short": REF[:10]}
+    assert len(dedupe_chains(refs)) == 2
 
 
 def test_single_chain_unaffected_by_all_chains():

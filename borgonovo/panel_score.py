@@ -21,12 +21,19 @@ penalised for correctly reconstructing a carried-over neighbour.
 Two conventions matter for reproducing the published numbers:
 
 * residues are I/L-folded and upper-cased on both sides before comparison;
-* only reference chains that actually receive coverage enter the coverage
-  denominator. For a single-chain reference this is a no-op; it matters
-  for multi-chain references such as trastuzumab, where the heavy chain is
-  supplied both with and without its C-terminal lysine and only one of the
-  two variants is ever assigned (ties resolve to the first in the FASTA).
-  Pass ``--all-chains`` to count every chain in the file instead.
+* redundant reference chains are collapsed before scoring, and only chains
+  that actually receive coverage enter the coverage denominator. For a
+  single-chain reference both are no-ops; they matter for multi-chain
+  references such as trastuzumab, whose heavy chain is supplied both with
+  and without its C-terminal lysine. Those two variants are not
+  alternatives that one assignment resolves: a contig ending short of the
+  C-terminus matches them equally, while one reaching it prefers the
+  longer, so in a deep assembly *both* attract contigs, both enter the
+  denominator, and the reported coverage is halved (96.4% -> 60.5% on
+  9-protease trastuzumab). Near-duplicate chains are therefore merged onto
+  their longest representative, which makes the denominator independent of
+  which variant happened to attract a contig. Pass ``--all-chains`` to
+  count every (deduplicated) chain rather than only the covered ones.
 
 It is deliberately standalone: numpy plus the numpy-only
 :func:`borgonovo.assembly.mass_block_accuracy`, no casanovo, so it runs on
@@ -61,6 +68,12 @@ A2I = {c: i for i, c in enumerate("ACDEFGHKLMNPQRSTVWY")}
 
 #: Contig files are looked up under these patterns, in order.
 _CONTIG_PATTERNS = ("{prot}.bestpath.fasta", "{prot}.pooled.bestpath.fasta")
+
+#: A chain contained in another of at least this length ratio is a
+#: redundant variant of it (see :func:`dedupe_chains`), not a chain of its
+#: own. 0.9 merges terminal-residue variants while leaving a genuinely
+#: shorter chain that happens to be a subsequence on its own.
+_CHAIN_DUP_RATIO = 0.9
 
 
 def fold(seq: str) -> str:
@@ -103,6 +116,31 @@ def best_window(q_int: np.ndarray, ref_int: np.ndarray) -> Tuple[int, float]:
     return start, hits[start] / q_int.size
 
 
+def dedupe_chains(refs: Dict[str, str]) -> Dict[str, str]:
+    """Drop reference chains that are redundant with a longer chain.
+
+    A chain is redundant when its folded sequence is a substring of another
+    chain of nearly the same length (:data:`_CHAIN_DUP_RATIO`) - the
+    trastuzumab heavy chain supplied with and without its C-terminal
+    lysine, say. Both variants otherwise attract contigs and both enter the
+    coverage denominator, halving the reported coverage. Genuinely distinct
+    chains (a heavy and a light chain) are never merged, so this is a no-op
+    for ordinary references. The longest chain of each group is kept, ties
+    resolving to the first in the file.
+    """
+    keys = sorted(refs, key=lambda k: (-len(refs[k]), list(refs).index(k)))
+    kept: Dict[str, str] = {}
+    for k in keys:
+        seq = fold(refs[k])
+        if any(
+            len(seq) >= _CHAIN_DUP_RATIO * len(other) and seq in fold(other)
+            for other in kept.values()
+        ):
+            continue
+        kept[k] = refs[k]
+    return {k: refs[k] for k in refs if k in kept}
+
+
 def score_protein(
     contigs: Sequence[str],
     refs: Dict[str, str],
@@ -113,6 +151,7 @@ def score_protein(
 
     Returns ``None`` when no contig clears ``min_identity``.
     """
+    refs = dedupe_chains(refs)
     ref_int = {k: _as_int(v) for k, v in refs.items()}
     cov = {k: np.zeros(len(v), bool) for k, v in refs.items()}
     tot = fixed = fair = mass = 0.0
