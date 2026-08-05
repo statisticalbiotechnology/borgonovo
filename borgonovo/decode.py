@@ -1,23 +1,176 @@
-"""Greedy decoders operating on a (stock) casanovo ``Spec2Pep`` model.
+"""Greedy decoders for borgonovo's two model-touching passes.
 
-These are the two novel decode passes borgonovo needs, written as free
-functions that take a casanovo model object rather than as methods on it —
-so borgonovo adds them externally without modifying casanovo:
+borgonovo needs the same greedy loop three times: emitting the full
+per-step softmax (first-pass profiles), emitting it along a prior-steered
+path (iterative refinement), and emitting only the chosen path (the
+second-pass re-decode). Every one of those differs from the others solely
+in *what it records*; the loop, the prior blending, the stop handling and
+the truncation are identical.
 
-* :func:`decode_profiles` — greedy decode emitting the full per-step
-  softmax (the first-pass profiles fed to :mod:`borgonovo.assembly`).
-* :func:`decode_with_priors` — greedy decode blending the model softmax
-  with a per-step consensus-column prior (the second-pass refinement).
+They are therefore written once, in :func:`greedy_decode`, against two
+primitives that a decoding backend supplies:
 
-Both use only public ``Spec2Pep`` attributes (``encoder``, ``decoder``,
-``softmax``, ``device``, ``tokenizer``, ``stop_token``,
-``max_peptide_len``), so they work against an unmodified casanovo.
+* ``encode(...) -> ctx`` — run the spectrum encoder once per batch and
+  return whatever opaque state the decoder needs afterwards;
+* ``next_dist(ctx, tokens) -> (batch, vocab)`` — the next-token
+  probability distribution given the tokens chosen so far.
+
+plus ``stop_token`` and ``max_length``. :class:`CasanovoAdapter` supplies
+those for a stock casanovo ``Spec2Pep`` using public attributes only
+(``encoder``, ``decoder``, ``softmax``, ``device``, ``stop_token``,
+``max_peptide_len``), so borgonovo still adds nothing to casanovo. A
+backend whose model exposes a different API (different encoder signature,
+positional decoder, an output pad token to mask) writes its own adapter of
+a dozen lines and inherits the loop, rather than reimplementing it.
+
+That matters for more than duplication. The prior is indexed in the
+consensus vocabulary and anchored to the decode direction, so a backend
+that reimplements the loop can blend a mis-indexed or mis-anchored prior
+and still produce plausible output. Keeping the blend in one place keeps
+those invariants in one place too.
+
+The three public functions below are thin readouts of the shared loop and
+keep their original signatures.
 """
 
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Protocol, Tuple
 
 import numpy as np
 import torch
+
+
+class ModelAdapter(Protocol):
+    """The two primitives a decoding backend must supply, plus metadata."""
+
+    @property
+    def stop_token(self) -> int:
+        """Vocabulary index whose emission ends a peptide."""
+
+    @property
+    def max_length(self) -> int:
+        """Hard cap on decoded peptide length."""
+
+    def encode(self, *inputs: Any) -> Any:
+        """Run the encoder once for a batch; return opaque decoder state."""
+
+    def next_dist(self, ctx: Any, tokens: torch.Tensor) -> np.ndarray:
+        """Next-token distribution, ``(batch, vocab)``, already normalised.
+
+        ``tokens`` is the ``(batch, step)`` int64 tensor chosen so far and
+        is empty at step 0; an adapter whose decoder wants ``None`` rather
+        than a width-0 tensor converts it here.
+        """
+
+
+class CasanovoAdapter:
+    """:class:`ModelAdapter` for a stock casanovo ``Spec2Pep``."""
+
+    def __init__(self, model):
+        self.model = model
+
+    @property
+    def stop_token(self) -> int:
+        return int(self.model.stop_token)
+
+    @property
+    def max_length(self) -> int:
+        return int(self.model.max_peptide_len)
+
+    @property
+    def device(self):
+        return self.model.device
+
+    def encode(self, mzs, intensities, precursors) -> Any:
+        memories, mem_masks = self.model.encoder(mzs, intensities)
+        return (memories, mem_masks, precursors)
+
+    def next_dist(self, ctx, tokens) -> np.ndarray:
+        memories, mem_masks, precursors = ctx
+        logits = self.model.decoder(
+            tokens=tokens,
+            memory=memories,
+            memory_key_padding_mask=mem_masks,
+            precursors=precursors,
+        )
+        probs = self.model.softmax(logits)[:, -1, :]  # (batch, vocab)
+        return probs.detach().cpu().numpy()
+
+
+def greedy_decode(
+    adapter,
+    ctx: Any,
+    batch: int,
+    device,
+    priors: Optional[
+        List[Optional[Callable[[int], Optional[np.ndarray]]]]
+    ] = None,
+    alpha: float = 0.0,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The greedy loop, shared by every pass and every backend.
+
+    At step ``s`` the distribution for spectrum ``i`` is blended
+    ``(1 - alpha) * model + alpha * priors[i](s)`` and renormalised;
+    ``priors``, ``priors[i]`` or ``priors[i](s)`` may be ``None``, in which
+    case that spectrum decodes on the model distribution alone. A spectrum
+    that has already emitted the stop token is never blended again.
+
+    Returns ``(tokens, raw, blended, lengths)`` with shapes ``(batch,
+    steps)``, ``(batch, steps, vocab)``, ``(batch, steps, vocab)`` and
+    ``(batch,)``. ``lengths`` is the position of each spectrum's stop
+    token, so callers truncate rather than re-derive it. With no prior
+    ``blended is raw``.
+    """
+    tokens = torch.zeros(batch, 0, dtype=torch.int64, device=device)
+    finished = np.zeros(batch, dtype=bool)
+    raw_steps: List[np.ndarray] = []
+    blended_steps: List[np.ndarray] = []
+    token_steps: List[np.ndarray] = []
+    stop = adapter.stop_token
+
+    for step in range(adapter.max_length):
+        raw = adapter.next_dist(ctx, tokens)
+        use = raw
+        if priors is not None:
+            use = raw.copy()
+            for i in range(batch):
+                if finished[i] or priors[i] is None:
+                    continue
+                prior = priors[i](step)
+                if prior is None or len(prior) != raw.shape[1]:
+                    continue
+                mix = (1.0 - alpha) * raw[i] + alpha * prior
+                total = mix.sum()
+                if total > 0:
+                    use[i] = mix / total
+
+        chosen = use.argmax(axis=-1)
+        raw_steps.append(raw)
+        blended_steps.append(use)
+        token_steps.append(chosen)
+
+        tokens = torch.cat(
+            [
+                tokens,
+                torch.from_numpy(chosen.astype(np.int64))
+                .to(device)
+                .unsqueeze(1),
+            ],
+            dim=1,
+        )
+        finished |= chosen == stop
+        if finished.all():
+            break
+
+    token_seq = np.stack(token_steps, axis=1)
+    raw_all = np.stack(raw_steps, axis=1)
+    blended_all = (
+        raw_all if priors is None else np.stack(blended_steps, axis=1)
+    )
+    lengths = np.empty(batch, dtype=np.int64)
+    for b in range(batch):
+        hit = np.where(token_seq[b] == stop)[0]
+        lengths[b] = int(hit[0]) if hit.size else token_seq.shape[1]
+    return token_seq, raw_all, blended_all, lengths
 
 
 def decode_profiles(
@@ -35,46 +188,16 @@ def decode_profiles(
     Returns
     -------
     List[np.ndarray]
-        For each spectrum, a float32 array of shape
-        (peptide_length, vocab_size) with softmax probabilities at each
-        decoded position, excluding the stop token.
+        For each spectrum, an array of shape (peptide_length, vocab_size)
+        with softmax probabilities at each decoded position, excluding the
+        stop token.
     """
-    memories, mem_masks = model.encoder(mzs, intensities)
-    batch = mzs.shape[0]
-    device = model.device
-
-    tokens = torch.zeros(batch, 0, dtype=torch.int64, device=device)
-    finished = torch.zeros(batch, dtype=torch.bool, device=device)
-    step_probs = []
-
-    for _ in range(model.max_peptide_len):
-        logits = model.decoder(
-            tokens=tokens,
-            memory=memories,
-            memory_key_padding_mask=mem_masks,
-            precursors=precursors,
-        )
-        probs = model.softmax(logits)[:, -1, :]  # (batch, vocab)
-        step_probs.append(probs.detach().cpu())
-
-        next_tokens = probs.argmax(dim=-1)  # (batch,)
-        tokens = torch.cat([tokens, next_tokens.unsqueeze(1)], dim=1)
-        finished |= next_tokens == model.stop_token
-        if finished.all():
-            break
-
-    all_probs = torch.stack(step_probs, dim=1)  # (batch, n_steps, vocab)
-    token_seq = tokens.cpu()
-
-    profiles = []
-    for b in range(batch):
-        stop_pos = (token_seq[b] == model.stop_token).nonzero()
-        length = (
-            stop_pos[0].item() if len(stop_pos) > 0 else token_seq.shape[1]
-        )
-        profiles.append(all_probs[b, :length, :].numpy())
-
-    return profiles
+    adapter = CasanovoAdapter(model)
+    ctx = adapter.encode(mzs, intensities, precursors)
+    _tok, raw, _bl, lengths = greedy_decode(
+        adapter, ctx, mzs.shape[0], model.device
+    )
+    return [raw[b, : lengths[b], :] for b in range(mzs.shape[0])]
 
 
 def decode_profiles_with_priors(
@@ -106,65 +229,18 @@ def decode_profiles_with_priors(
     Both share the same token path and length; the caller can re-assemble
     either (and compare). Stop token excluded.
     """
-    memories, mem_masks = model.encoder(mzs, intensities)
+    adapter = CasanovoAdapter(model)
+    ctx = adapter.encode(mzs, intensities, precursors)
     batch = mzs.shape[0]
-    device = model.device
-
-    tokens = torch.zeros(batch, 0, dtype=torch.int64, device=device)
-    finished = torch.zeros(batch, dtype=torch.bool, device=device)
-    model_steps: List[np.ndarray] = []
-    blended_steps: List[np.ndarray] = []
-
-    for step in range(model.max_peptide_len):
-        logits = model.decoder(
-            tokens=tokens,
-            memory=memories,
-            memory_key_padding_mask=mem_masks,
-            precursors=precursors,
-        )
-        probs = model.softmax(logits)[:, -1, :]  # (batch, vocab)
-        raw = probs.detach().cpu().numpy()
-        blended = raw.copy()
-        for i in range(batch):
-            if finished[i] or priors[i] is None:
-                continue
-            prior = priors[i](step)
-            if prior is None:
-                continue
-            mix = (1.0 - alpha) * raw[i] + alpha * prior
-            s = mix.sum()
-            if s > 0:
-                blended[i] = mix / s
-        model_steps.append(raw)
-        blended_steps.append(blended)
-
-        next_tokens = blended.argmax(axis=-1)
-        tokens = torch.cat(
-            [
-                tokens,
-                torch.from_numpy(next_tokens.astype(np.int64))
-                .to(device)
-                .unsqueeze(1),
-            ],
-            dim=1,
-        )
-        finished |= torch.from_numpy(next_tokens).to(device) == (
-            model.stop_token
-        )
-        if finished.all():
-            break
-
-    model_all = np.stack(model_steps, axis=1)  # (batch, n_steps, vocab)
-    blended_all = np.stack(blended_steps, axis=1)
-    token_seq = tokens.cpu().numpy()
-
-    model_profiles: List[np.ndarray] = []
-    blended_profiles: List[np.ndarray] = []
-    for b in range(batch):
-        stop_pos = np.where(token_seq[b] == model.stop_token)[0]
-        length = int(stop_pos[0]) if stop_pos.size > 0 else token_seq.shape[1]
-        model_profiles.append(model_all[b, :length, :].astype(np.float32))
-        blended_profiles.append(blended_all[b, :length, :].astype(np.float32))
+    _tok, raw, blended, lengths = greedy_decode(
+        adapter, ctx, batch, model.device, priors, alpha
+    )
+    model_profiles = [
+        raw[b, : lengths[b], :].astype(np.float32) for b in range(batch)
+    ]
+    blended_profiles = [
+        blended[b, : lengths[b], :].astype(np.float32) for b in range(batch)
+    ]
     return model_profiles, blended_profiles
 
 
@@ -188,56 +264,17 @@ def decode_with_priors(
     spectrum, with the stop token stripped and interior N-terminal-mod
     tokens removed (they would make the ProForma unparseable).
     """
-    memories, mem_masks = model.encoder(mzs, intensities)
+    adapter = CasanovoAdapter(model)
+    ctx = adapter.encode(mzs, intensities, precursors)
     batch = mzs.shape[0]
-    device = model.device
-
-    tokens = torch.zeros(batch, 0, dtype=torch.int64, device=device)
-    finished = torch.zeros(batch, dtype=torch.bool, device=device)
-    max_probs_per_step: List[torch.Tensor] = []
-    all_step_tokens: List[torch.Tensor] = []
-
-    for step in range(model.max_peptide_len):
-        logits = model.decoder(
-            tokens=tokens,
-            memory=memories,
-            memory_key_padding_mask=mem_masks,
-            precursors=precursors,
-        )
-        probs = model.softmax(logits)[:, -1, :]  # (batch, vocab)
-        probs_np = probs.detach().cpu().numpy()
-
-        for i in range(batch):
-            if finished[i] or priors[i] is None:
-                continue
-            prior = priors[i](step)
-            if prior is None:
-                continue
-            blended = (1.0 - alpha) * probs_np[i] + alpha * prior
-            s = blended.sum()
-            if s > 0:
-                probs_np[i] = blended / s
-
-        chosen = probs_np.argmax(axis=-1)
-        sp = probs_np[np.arange(batch), chosen]
-        all_step_tokens.append(torch.from_numpy(chosen.astype(np.int64)))
-        max_probs_per_step.append(torch.from_numpy(sp))
-
-        tokens = torch.cat(
-            [
-                tokens,
-                torch.from_numpy(chosen.astype(np.int64))
-                .to(device)
-                .unsqueeze(1),
-            ],
-            dim=1,
-        )
-        finished |= torch.from_numpy(chosen).to(device) == model.stop_token
-        if finished.all():
-            break
-
-    token_seq = torch.stack(all_step_tokens, dim=1).cpu().numpy()
-    prob_seq = torch.stack(max_probs_per_step, dim=1).cpu().numpy()
+    token_seq, _raw, blended, lengths = greedy_decode(
+        adapter, ctx, batch, model.device, priors, alpha
+    )
+    prob_seq = blended[
+        np.arange(batch)[:, None],
+        np.arange(token_seq.shape[1])[None, :],
+        token_seq,
+    ]
 
     nterm_ids = {
         int(idx)
@@ -248,8 +285,7 @@ def decode_with_priors(
 
     out: List[Tuple[List[int], np.ndarray]] = []
     for b in range(batch):
-        stop_pos = np.where(token_seq[b] == model.stop_token)[0]
-        length = int(stop_pos[0]) if stop_pos.size > 0 else token_seq.shape[1]
+        length = int(lengths[b])
         ids = token_seq[b, :length]
         probs = prob_seq[b, :length]
         if nterm_ids and length > 0:

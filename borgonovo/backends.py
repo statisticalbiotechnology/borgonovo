@@ -41,12 +41,36 @@ A backend runner is a context manager exposing:
         ``f"{peak_file}::{scan_id}"``.
 
     redecode(peak_path, consensus_path, results_path, alpha) -> None
-        Re-decode each spectrum biased by the consensus and write an
-        mzTab. Build the per-step prior from the placement recorded for
+        Re-decode each spectrum biased by the consensus and write the
+        results. Build the per-step prior from the placement recorded for
         ``f"{peak_file}::{scan_id}"`` via
-        ``borgonovo.assembly.load_assembly(...).column_prior(tid, col)``;
-        reuse ``borgonovo.decode.decode_with_priors`` if your model
-        exposes casanovo-style ``encoder``/``decoder``/``softmax``.
+        ``borgonovo.assembly.build_batch_priors(assembly, srcs, reverse)``,
+        which also handles the C→N anchoring.
+
+Do not write the decode loop
+----------------------------
+``profile`` and ``redecode`` are the same greedy loop, differing only in
+whether a prior is blended and what is recorded. That loop lives once, in
+:func:`borgonovo.decode.greedy_decode`, and a backend drives it by
+supplying two primitives (see :class:`borgonovo.decode.ModelAdapter`):
+
+    encode(*inputs) -> ctx
+        Run the spectrum encoder once per batch; return opaque state.
+
+    next_dist(ctx, tokens) -> np.ndarray  # (batch, vocab), normalised
+        Next-token distribution given the tokens chosen so far. Mask any
+        non-residue output token (a pad token, say) here.
+
+plus ``stop_token`` and ``max_length``. :class:`~borgonovo.decode.
+CasanovoAdapter` is the reference implementation, over public
+``Spec2Pep`` attributes only. Reimplementing the loop instead is
+possible but discouraged: the prior is indexed in the consensus
+vocabulary and anchored to the decode direction, so a backend that gets
+either wrong still produces plausible-looking output. Keeping the blend
+in one place keeps those invariants in one place.
+
+What stays backend-side is genuinely backend-specific: iterating spectra
+into batches (each backend has its own loader) and writing results.
 
 Stage 2 (``assemble``) never needs a backend — it runs on the profile
 ``.npz`` alone via :func:`borgonovo.runner.BorgonovoRunner.assemble`.
