@@ -216,3 +216,63 @@ def test_render_tracks_passes_annotations(tmp_path):
     )
     assert written == [str(out)]
     assert out.exists() and out.stat().st_size > 0
+
+
+# ---- redundant reference chains --------------------------------------------
+#
+# Assignment is winner-takes-all per template, so two near-identical chains
+# split the templates between them and each looks half covered. That is how
+# the trastuzumab heavy chain, shipped with and without its C-terminal
+# lysine, plotted at 18% instead of 96%.
+
+
+def _seq_assembly(seqs):
+    """Assembly whose templates spell ``seqs`` exactly, over VOCAB."""
+    idx = {c: i for i, c in enumerate(VOCAB)}
+    dists, depths = [], []
+    for seq in seqs:
+        d = np.full((len(seq), len(VOCAB)), 0.01)
+        for c, ch in enumerate(seq):
+            d[c, idx[ch]] = 1.0
+        dists.append(d)
+        depths.append(np.full(len(seq), 2, dtype=np.int64))
+    return Assembly(
+        dist=dists,
+        depth=depths,
+        vocab=VOCAB,
+        token_masses=np.array([71.0, 103.0, 115.0]),
+        decoding_order="N_to_C",
+        placements={},
+    )
+
+
+# Non-periodic over VOCAB: a repeating reference would let every window
+# match everywhere and no template would prefer one variant over the other.
+_NONPER = "AACDDCADACCDAADCDDACAACDDCA"
+
+
+def test_duplicate_chain_does_not_halve_coverage():
+    """The trastuzumab case: one template reaches the C-terminus and so
+    prefers the longer variant, the other fits both. Undeduplicated the two
+    are assigned to different chains and each chain looks partly covered."""
+    ref = _NONPER
+    refs = {"hc": ref, "hc_plus_k": ref + "D"}
+    head, tail = ref[:14], ref[13:] + "D"
+    split = coverage_tracks(
+        _seq_assembly([head, tail]), refs, collapse_duplicate_chains=False
+    )
+    assert len(split) == 2  # templates split across the two variants
+    assert all(t.covered < len(ref) for t in split.values())  # each partial
+
+    merged = coverage_tracks(_seq_assembly([head, tail]), refs)
+    assert list(merged) == ["hc_plus_k"]  # collapsed onto the longer chain
+    assert merged["hc_plus_k"].covered >= len(ref)  # whole chain covered
+
+
+def test_distinct_chains_are_still_plotted_separately():
+    hc = _NONPER
+    lc = "CCCCCCCCCCCCCC"
+    tracks = coverage_tracks(
+        _seq_assembly([hc[:14], lc]), {"hc": hc, "lc": lc}
+    )
+    assert set(tracks) == {"hc", "lc"}

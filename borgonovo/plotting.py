@@ -10,7 +10,8 @@ protein:
   above the bar, a coverage pileup.
 
 It is deliberately standalone: it imports only numpy, matplotlib (lazily,
-inside the renderers) and the numpy-only :mod:`borgonovo.assembly` loader,
+inside the renderers), the numpy-only :mod:`borgonovo.assembly` loader
+and :func:`borgonovo.panel_score.dedupe_chains`,
 so it runs anywhere — in particular on a laptop without casanovo/torch. The
 data half (:func:`coverage_tracks`) needs no matplotlib and is unit-tested
 on its own.
@@ -39,6 +40,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .assembly import _base_residue, load_assembly
+from .panel_score import dedupe_chains
 
 logger = logging.getLogger("borgonovo")
 
@@ -223,6 +225,7 @@ def coverage_tracks(
     min_overlap: int = 10,
     fold_il: bool = True,
     group_of=None,
+    collapse_duplicate_chains: bool = True,
 ) -> Dict[str, ReferenceTrack]:
     """Compute per-reference coverage/correctness and PSM spans.
 
@@ -237,8 +240,27 @@ def coverage_tracks(
     PSM with a group so the plot can pile up and collapse each group
     separately; ``None`` puts every read in one group.
 
+    ``collapse_duplicate_chains`` (default on) drops reference chains that
+    are redundant with a longer one via
+    :func:`borgonovo.panel_score.dedupe_chains`. Assignment is winner-takes-
+    all per template, so two near-identical chains split the templates
+    between them and each ends up looking half covered: on nine-protease
+    trastuzumab, whose reference ships the heavy chain with and without its
+    C-terminal lysine, the heavy chain reads 18% covered undeduplicated
+    against 96% collapsed. Pass ``False`` to plot every chain as given.
+
     Numpy-only — no matplotlib. ``references`` maps id → raw sequence.
     """
+    if collapse_duplicate_chains:
+        kept = dedupe_chains(references)
+        if len(kept) != len(references):
+            dropped = [n for n in references if n not in kept]
+            logger.info(
+                "collapsed %d redundant reference chain(s): %s",
+                len(dropped),
+                ", ".join(dropped),
+            )
+        references = kept
     reffold = {n: "".join(_fold(c) for c in s) for n, s in references.items()}
     refint = {
         n: np.array([_A2I.get(c, -1) for c in s], dtype=np.int16)
@@ -952,6 +974,15 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         help="reference-bar colour scheme (default: %(default)s)",
     )
     parser.add_argument(
+        "--keep-duplicate-chains",
+        action="store_true",
+        help="plot every reference chain as given; by default a chain "
+        "redundant with a longer one (an antibody heavy chain supplied "
+        "with and without its C-terminal lysine, say) is collapsed onto "
+        "it, since otherwise the two split the templates and each looks "
+        "half covered",
+    )
+    parser.add_argument(
         "--no-title",
         action="store_true",
         help="omit the per-protein header (put the stats in the caption)",
@@ -1011,6 +1042,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         min_identity=args.min_identity,
         min_overlap=args.min_overlap,
         fold_il=not args.no_fold_il,
+        collapse_duplicate_chains=not args.keep_duplicate_chains,
     )
     if not tracks:
         logger.warning(
