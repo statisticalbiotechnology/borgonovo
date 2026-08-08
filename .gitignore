@@ -25,9 +25,23 @@ paper/borgonovo.pdf
 *.blg
 *.out
 *.toc
+*.lof
+*.lot
 *.fls
 *.fdb_latexmk
 *.synctex.gz
+*.dvi
+*.xdv
+*.bcf
+*.run.xml
+*.spl
+*.brf
+*.idx
+*.ind
+*.ilg
+*.nav
+*.snm
+*.vrb
 # envs / editors / OS
 .venv/
 venv/
