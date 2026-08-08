@@ -96,6 +96,7 @@ figures   paper/figures/glycosite_recovery.pdf  paper/glycosite_figure.py
 tables    tab:panel + uncovered-tail stat       paper/regen_figures_and_table.py
 tables    tab:assembly                          paper/assembly_table.py
 tables    tab:redecode                          paper/redecode_table.py
+tables    paper/si_sequences.tex (SI listings)  paper/sequence_listing.py
 paper     paper/borgonovo.pdf                   pdflatex/bibtex
 
 Figure 1 (fig:pipeline) is drawn inline with TikZ and has no data behind it.
@@ -205,6 +206,12 @@ stage_tables () {
     python "$REPO/paper/assembly_table.py" "${consensi[@]}" \
         --refs "$REFS/Herceptin.fasta" \
         2>&1 | tee "$LOGS/tab_assembly.log"
+
+    echo "-- SI: full reference-vs-reconstruction sequence listings"
+    python "$REPO/paper/sequence_listing.py" \
+        --refs "$REFS" --panel-asm "$ASM_PANEL" \
+        --tras-consensus "$ASM_TRAS/Herceptin9.consensus.npz" --tex \
+        2>&1 | tee "$LOGS/si_sequences.log" | tail -2
 
     echo "-- tab:redecode (from the deposited per-spectrum TSVs)"
     if [ -d "$REDECODE_DIR" ]; then
