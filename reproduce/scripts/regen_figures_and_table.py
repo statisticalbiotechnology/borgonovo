@@ -39,7 +39,9 @@ import sys
 
 DEF_CRUX = "/mnt/sde/users/lukask/data/borg_repro/crux_varcys"
 DEF_REFS = "/mnt/sde/users/lukask/data/borgonovo_denovo7_share/references"
-DEF_FIGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "figures")
+# the manuscript directory, one level up from paper/scripts/
+_PAPER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEF_FIGS = os.path.join(_PAPER, "figures")
 
 ENZ_BY_COL = {1: "krakatoa", 2: "krakatoa", 3: "krakatoa",
               4: "vesuvius", 5: "vesuvius", 6: "vesuvius",

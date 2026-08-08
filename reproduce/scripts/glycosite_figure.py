@@ -49,8 +49,9 @@ DEF_PNGF = (
 DEF_PKG = "/mnt/sde/users/lukask/data/borgonovo_denovo7_share"
 DEF_MANIFEST = os.path.join(DEF_PKG, "manifest.csv")
 DEF_REFS = os.path.join(DEF_PKG, "references")
-DEF_FIGS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "figures")
+# the manuscript directory, one level up from paper/scripts/
+_PAPER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEF_FIGS = os.path.join(_PAPER, "figures")
 
 # Annotated (UniProt) N-glycosylation sequons, 1-based.
 GLYCO = {"PON1": [253, 270, 324], "INHBC": [110, 143, 161],

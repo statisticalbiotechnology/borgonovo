@@ -58,7 +58,9 @@ each table body ready to paste:
 
 Every data path is a variable with the default it was run at
 (`DATA_ROOT`, `REFS`, `TRAS_PROFILES`, …); override any of them from the
-environment. Assembly, scoring and plotting are **CPU-only and need no
+environment. The per-artefact generators live in `paper/scripts/` and each
+runs standalone with the same defaults, so a single figure or table can be
+regenerated without the whole pipeline. Assembly, scoring and plotting are **CPU-only and need no
 casanovo or torch** — `borgonovo assemble` degrades gracefully without
 them, so the whole reproduction runs on a laptop.
 

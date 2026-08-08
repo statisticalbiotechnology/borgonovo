@@ -90,13 +90,13 @@ stage     artefact                              backed by
 assemble  <out>/tras/Herceptin9.consensus.npz   borgonovo assemble
 assemble  <out>/tras/Herceptin9_ma.*            borgonovo assemble --mass-aware
 assemble  <out>/panel6/<protein>.consensus.npz  borgonovo assemble
-figures   paper/figures/coverage_{hc,lc}.pdf    paper/tras_tracks.py
-figures   paper/figures/cov_*.pdf               paper/regen_figures_and_table.py
-figures   paper/figures/glycosite_recovery.pdf  paper/glycosite_figure.py
-tables    tab:panel + uncovered-tail stat       paper/regen_figures_and_table.py
-tables    tab:assembly                          paper/assembly_table.py
-tables    tab:redecode                          paper/redecode_table.py
-tables    paper/si_sequences.tex (SI listings)  paper/sequence_listing.py
+figures   paper/figures/coverage_{hc,lc}.pdf    paper/scripts/tras_tracks.py
+figures   paper/figures/cov_*.pdf               paper/scripts/regen_figures_and_table.py
+figures   paper/figures/glycosite_recovery.pdf  paper/scripts/glycosite_figure.py
+tables    tab:panel + uncovered-tail stat       paper/scripts/regen_figures_and_table.py
+tables    tab:assembly                          paper/scripts/assembly_table.py
+tables    tab:redecode                          paper/scripts/redecode_table.py
+tables    paper/si_sequences.tex (SI listings)  paper/scripts/sequence_listing.py
 paper     paper/borgonovo.pdf                   pdflatex/bibtex
 
 Figure 1 (fig:pipeline) is drawn inline with TikZ and has no data behind it.
@@ -174,18 +174,18 @@ stage_figures () {
     mkdir -p "$FIGDIR" "$LOGS"
 
     echo "-- Figure 2: nine-protease trastuzumab coverage tracks"
-    python "$REPO/paper/tras_tracks.py" \
+    python "$REPO/paper/scripts/tras_tracks.py" \
         --consensus "$ASM_TRAS/Herceptin9.consensus.npz" \
         --refs "$REFS" --figdir "$FIGDIR" \
         2>&1 | tee "$LOGS/fig_coverage.log"
 
     echo "-- Figure 4 + Table tab:panel: six-protein panel"
-    python "$REPO/paper/regen_figures_and_table.py" "$ASM_PANEL" \
+    python "$REPO/paper/scripts/regen_figures_and_table.py" "$ASM_PANEL" \
         --crux "$CRUX" --refs "$REFS" --figdir "$FIGDIR" \
         2>&1 | tee "$LOGS/panel.log"
 
     echo "-- Figure 3: N-glycosite recovery (rebuilds its own assemblies)"
-    python "$REPO/paper/glycosite_figure.py" --figdir "$FIGDIR" \
+    python "$REPO/paper/scripts/glycosite_figure.py" --figdir "$FIGDIR" \
         2>&1 | tee "$LOGS/glyco.log"
 }
 
@@ -195,7 +195,7 @@ stage_tables () {
     mkdir -p "$LOGS"
 
     echo "-- tab:panel and the uncovered-tail statistic"
-    python "$REPO/paper/regen_figures_and_table.py" "$ASM_PANEL" \
+    python "$REPO/paper/scripts/regen_figures_and_table.py" "$ASM_PANEL" \
         --crux "$CRUX" --refs "$REFS" --table-only \
         2>&1 | tee "$LOGS/tab_panel.log"
 
@@ -203,19 +203,19 @@ stage_tables () {
     consensi=("$ASM_TRAS/Herceptin9.consensus.npz")
     [ -e "$ASM_TRAS/Herceptin9_ma.consensus.npz" ] &&
         consensi+=("$ASM_TRAS/Herceptin9_ma.consensus.npz")
-    python "$REPO/paper/assembly_table.py" "${consensi[@]}" \
+    python "$REPO/paper/scripts/assembly_table.py" "${consensi[@]}" \
         --refs "$REFS/Herceptin.fasta" \
         2>&1 | tee "$LOGS/tab_assembly.log"
 
     echo "-- SI: full reference-vs-reconstruction sequence listings"
-    python "$REPO/paper/sequence_listing.py" \
+    python "$REPO/paper/scripts/sequence_listing.py" \
         --refs "$REFS" --panel-asm "$ASM_PANEL" \
         --tras-consensus "$ASM_TRAS/Herceptin9.consensus.npz" --tex \
         2>&1 | tee "$LOGS/si_sequences.log" | tail -2
 
     echo "-- tab:redecode (from the deposited per-spectrum TSVs)"
     if [ -d "$REDECODE_DIR" ]; then
-        python "$REPO/paper/redecode_table.py" \
+        python "$REPO/paper/scripts/redecode_table.py" \
             --redecode-dir "$REDECODE_DIR" --refs "$REFS" \
             2>&1 | tee "$LOGS/tab_redecode.log"
     else
