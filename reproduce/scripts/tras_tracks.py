@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Regenerate Figure 2: the nine-protease trastuzumab coverage tracks.
+
+Writes ``figures/coverage_hc.pdf`` and ``figures/coverage_lc.pdf`` -- the
+heavy- and light-chain reference-coverage tracks of the nine-protease
+trastuzumab assembly (PA 1.1 backend, ``z<=4 --closure-ppm 50
+--prune-frac 0.4``, the manuscript's operating point) -- and prints the
+per-chain statistics quoted in the Figure 2 caption: chain length, covered
+residues, correct-of-covered residues and the number of placed reads.
+
+The reference bar is coloured per residue as correct / incorrect / not
+covered against the known trastuzumab sequence; the sequence is used
+*only* to colour and score the figure, never by the assembler. The
+supplied ``Herceptin.fasta`` carries the heavy chain both with and without
+its C-terminal lysine; :func:`borgonovo.plotting.coverage_tracks`
+collapses that duplicate itself (otherwise the templates -- and hence the
+coverage -- split across the two variants).
+
+Usage::
+
+    python tras_tracks.py [--consensus NPZ] [--refs DIR] [--figdir DIR]
+                          [--out-prefix coverage]
+
+Every path defaults to this machine's copy of the data, so the script runs
+bare. The render keyword arguments are load-bearing: they reproduce the
+committed figures' page geometry.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+
+DEF_ASM = (
+    "/mnt/sde/users/lukask/data/borg_repro/pa_primary/tras/asm/"
+    "Herceptin9.consensus.npz"
+)
+DEF_REFS = "/mnt/sde/users/lukask/data/borgonovo_denovo7_share/references"
+DEF_FIGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "figures")
+
+
+def report(tag, name, track):
+    """Print the Figure 2 caption statistics for one chain."""
+    from borgonovo.plotting import CORRECT, INCORRECT
+
+    ok = int((track.status == CORRECT).sum())
+    n = ok + int((track.status == INCORRECT).sum())
+    ln = track.length
+    print(
+        "  %s %-52s %3d aa  covered %3d/%3d = %5.1f%%  "
+        "correct %3d/%3d = %5.1f%%  %d placed reads"
+        % (
+            tag,
+            name[:52],
+            ln,
+            n,
+            ln,
+            100.0 * n / ln if ln else 0.0,
+            ok,
+            ln,
+            100.0 * ok / ln if ln else 0.0,
+            len(track.psms),
+        )
+    )
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--consensus", default=DEF_ASM)
+    ap.add_argument("--refs", default=DEF_REFS)
+    ap.add_argument("--figdir", default=DEF_FIGS)
+    ap.add_argument("--out-prefix", default="coverage")
+    a = ap.parse_args()
+
+    from borgonovo.assembly import load_assembly
+    from borgonovo.plotting import coverage_tracks, read_fasta, render_tracks
+
+    os.makedirs(a.figdir, exist_ok=True)
+    asm = load_assembly(a.consensus)
+    refs = read_fasta(os.path.join(a.refs, "Herceptin.fasta"))
+    # coverage_tracks collapses the duplicate heavy chain itself.
+    tracks = coverage_tracks(asm, refs)
+    if not tracks:
+        raise SystemExit("no coverage tracks for %s" % a.consensus)
+
+    # heavy chain = the longest surviving track, light chain = the shortest
+    by_len = sorted(tracks, key=lambda n: -tracks[n].length)
+    print("trastuzumab coverage tracks from %s" % a.consensus)
+    for tag, name in (("HC", by_len[0]), ("LC", by_len[-1])):
+        out = os.path.join(a.figdir, "%s_%s.pdf" % (a.out_prefix, tag.lower()))
+        render_tracks(
+            {name: tracks[name]},
+            out,
+            title="",
+            legend=False,
+            fig_width=11.0,
+            max_rows=4,
+            row_inch=0.030,
+        )
+        report(tag, name, tracks[name])
+        print("     wrote %s" % out)
+
+
+if __name__ == "__main__":
+    main()

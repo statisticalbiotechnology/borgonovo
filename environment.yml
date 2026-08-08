@@ -1,0 +1,73 @@
+# Reproduction environment for borgonovo.
+#
+#   cd /path/to/borgonovo
+#   conda env create -f environment.yml
+#   conda activate borgonovo
+#   pip install -e . --no-deps
+#
+# The `--no-deps` is deliberate and is what keeps tier 1 honest: every
+# runtime dependency borgonovo actually needs for the analysis path is
+# already installed by conda below, while pyproject.toml also lists
+# `casanovo` as a hard dependency (it is the default decoding backend).
+# Without `--no-deps` pip would pull casanovo and torch into what is
+# supposed to be a CPU-only environment.
+#
+# Two tiers, marked in the dependency list below.
+#
+# TIER 1 -- CPU-only analysis path.  This is what a reviewer needs.
+#   Starting from the deposited profile / consensus .npz files, it runs
+#   `borgonovo assemble`, `borgonovo-plot`, `borgonovo-score-panel` and
+#   the paper/ regeneration scripts, i.e. every figure and table in the
+#   Results section.  Requirements are only numpy, matplotlib, numba and
+#   the borgonovo package itself -- no GPU, no casanovo, no torch.  It
+#   fits on a laptop.
+#
+# TIER 2 -- GPU decoding path (`borgonovo profile`, `borgonovo redecode`).
+#   Additionally needs casanovo + torch + lightning and a CUDA device.
+#   Commented out below, and it is NOT self-sufficient: the manuscript's
+#   primary results were decoded with a Pairwise Attention backend module
+#   that is not publicly available, and the casanovo used here was an
+#   internal dev checkout (0.1.dev374+gfad978958), not a PyPI release.  A
+#   reviewer therefore cannot run the profiling stage from this file
+#   alone and must start from the deposited profile .npz files (tier 1).
+#
+# Versions are those verified working on the machine that produced the
+# manuscript figures (python 3.10.20, numpy 1.26.4, matplotlib 3.10.9,
+# numba 0.65.1, torch 2.5.1+cu121, lightning 2.6.4).
+name: borgonovo
+
+channels:
+  - conda-forge
+
+dependencies:
+  # ---- TIER 1: CPU-only analysis path -------------------------------
+  - python=3.10.20
+  - numpy=1.26.4        # assembly.py / panel_score.py are numpy-only
+  - matplotlib=3.10.9   # plotting.py + paper figures -> [plot] extra
+  - numba=0.65.1        # JIT for the banded recruit DPs -> [speed] extra
+  - rich-click=1.9.7    # the `borgonovo` CLI itself (cli.py); hard dep
+  - pip
+  - pip:
+      # dev tools == the repo's [dev] extra (pytest tests/, black
+      # --line-length 79, flake8; E203 is expected and ignored)
+      - pytest==9.0.3
+      - black==26.5.1
+      - flake8==7.3.0
+      # borgonovo itself is NOT installed here.  pip rejects `--no-deps`
+      # inside a conda `pip:` block, and an unqualified `-e .` would drag
+      # casanovo and torch into the CPU-only tier, so the editable install
+      # is the separate step in the header:
+      #     pip install -e . --no-deps
+      # numpy / matplotlib / numba / rich-click above are exactly what the
+      # analysis path needs, so nothing is missing after it.
+
+      # ---- TIER 2: GPU decoding path -------------------------------
+      # Uncomment for `borgonovo profile` / `borgonovo redecode`.
+      # Linux + CUDA 12.1 only; see the header -- the manuscript's
+      # Pairwise Attention backend is not public, so this reproduces
+      # the casanovo backend only, selected with
+      #   borgonovo profile ... --backend <package.module:Class>
+      # - --extra-index-url https://download.pytorch.org/whl/cu121
+      # - torch==2.5.1+cu121
+      # - lightning==2.6.4
+      # - casanovo

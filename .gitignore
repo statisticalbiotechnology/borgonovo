@@ -16,6 +16,8 @@ htmlcov/
 *.log
 results/
 work/
+# default output tree of run_all.sh
+reproduction/
 # LaTeX build artifacts
 # NB: only the built manuscript. paper/figures/*.pdf are figure ASSETS
 # the manuscript needs and must stay tracked.

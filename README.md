@@ -39,6 +39,37 @@ pip install -e .        # requires casanovo importable in the same env
 pip install -e .[dev]   # + pytest/black/flake8
 ```
 
+Or take the pinned environment the manuscript was produced in:
+
+```bash
+conda env create -f environment.yml && conda activate borgonovo
+```
+
+## Reproducing the manuscript
+
+`run_all.sh` regenerates every figure and table in the Results section of
+`paper/borgonovo.tex` from the deposited first-pass profiles, and prints
+each table body ready to paste:
+
+```bash
+./run_all.sh --list     # stage -> artefact map
+./run_all.sh            # assemble, figures, tables, pdflatex
+```
+
+Every data path is a variable with the default it was run at
+(`DATA_ROOT`, `REFS`, `TRAS_PROFILES`, …); override any of them from the
+environment. Assembly, scoring and plotting are **CPU-only and need no
+casanovo or torch** — `borgonovo assemble` degrades gracefully without
+them, so the whole reproduction runs on a laptop.
+
+Two stages are not reproducible from this repository alone. Turning
+spectra into profiles (`borgonovo profile`) and re-decoding them with the
+consensus prior (`borgonovo redecode`) need a GPU, and the manuscript's
+primary backend is a Pairwise Attention checkpoint whose runner module is
+not public. Reproduction therefore starts from the deposited profile
+`.npz` files, and the consensus-prior table is scored from the deposited
+per-spectrum TSVs.
+
 ## Layout
 
 | module | role |
