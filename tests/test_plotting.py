@@ -107,6 +107,22 @@ def test_coverage_tracks_drops_low_identity_contaminant():
     assert tracks == {}
 
 
+def test_coverage_tracks_scores_a_template_overhanging_the_n_terminus():
+    """A template that starts before the reference does must still cover
+    it. Forcing it onto a contained window drops it below min_identity and
+    reports the residues it recovers as uncovered - on nine-protease
+    trastuzumab that was the whole heavy-chain N-terminus."""
+    # the toy template reads ACDAADACD; hand the reference only its tail,
+    # so the template overhangs the start by two residues.
+    tail = REF[2:]
+    tracks = coverage_tracks(_toy_assembly(), {"tail": tail}, min_overlap=3)
+    tr = tracks["tail"]
+    assert UNCOVERED not in list(tr.status)
+    # the template's one miscall lands on this tail, the rest is correct
+    assert list(tr.status).count(INCORRECT) == 1
+    assert list(tr.status).count(CORRECT) == len(tail) - 1
+
+
 def test_maximal_with_depth_collapses_subspans_and_counts():
     # (2,5) is contained in (0,9); (0,9) appears twice. Only the two maximal
     # spans (0,9) and (3,12) survive, and the depth profile counts every

@@ -130,6 +130,10 @@ RECRUIT_TOL = 0.02
 # lifts pruned identity (0.876→0.881) over band 4 at ~1.7x the cost, by
 # letting more drifted reads re-anchor in-frame (see CLAUDE.md benchmark).
 MASS_BAND = 8
+# Shortest overlap :func:`_anchor_offset` will anchor an overhanging contig
+# on (it also demands half the contig). Without a floor a contig could be
+# anchored on a few residues at a chain end, where a chance match wins.
+_ANCHOR_MIN_OVERLAP = 10
 # Low-complexity read filter: drop a read if one residue exceeds this
 # fraction or it contains a homopolymer run this long (casanovo emits
 # poly-S/G/A runs when uncertain; they slide-overlap anything).
@@ -822,15 +826,31 @@ _AA_MONO = {
 
 def _anchor_offset(q: str, r: str) -> int:
     """Best fixed-window start of ``q`` in ``r`` (the diagonal the banded
-    DP is centred on). 0 if ``q`` is longer than ``r``."""
+    DP is centred on).
+
+    ``q`` may **overhang** either terminus, so the offset can be negative
+    or run past the end. Restricting it to wholly-contained diagonals
+    anchors a contig that starts before the reference does (or runs off
+    its C-terminus) on a diagonal it does not belong to, and the band is
+    far too narrow to recover: the whole contig then scores near zero.
+    Offsets are ranked by absolute match count, so a short terminal
+    sliver cannot outrank a full-length diagonal, over overlaps of at
+    least half the contig (:data:`_ANCHOR_MIN_OVERLAP` residues at
+    minimum); ties go to the longer overlap.
+    """
     m, n = len(q), len(r)
-    if m > n:
+    if m == 0 or n == 0:
         return 0
-    best_s, best_m = 0, -1
-    for s in range(n - m + 1):
-        mt = sum(1 for k in range(m) if q[k] == r[s + k])
-        if mt > best_m:
-            best_m, best_s = mt, s
+    floor = max(1, min(m, n, max(_ANCHOR_MIN_OVERLAP, (m + 1) // 2)))
+    best_s, best_m, best_ov = 0, -1, 0
+    for s in range(-(m - 1), n):
+        lo, hi = max(0, s), min(n, s + m)
+        ov = hi - lo
+        if ov < floor:
+            continue
+        mt = sum(1 for j in range(lo, hi) if q[j - s] == r[j])
+        if mt > best_m or (mt == best_m and ov > best_ov):
+            best_m, best_s, best_ov = mt, s, ov
     return best_s
 
 
@@ -852,11 +872,19 @@ def _banded_credit(
         pr[j + 1] = pr[j] + _AA_MONO.get(r[j], 0.0)
     neg = -1e9
     dp = [[neg] * (n + 1) for _ in range(m + 1)]
-    for j in range(max(0, start - band), min(n, start + band) + 1):
+    # ``start`` may sit off either end of the reference (an overhanging
+    # contig, see :func:`_anchor_offset`); clamp every band so it stays a
+    # non-empty range inside [0, n] instead of leaving the row unset,
+    # which would strand the DP at -inf and return a nonsense credit. The
+    # overhanging residues then consume free insertion steps and simply
+    # earn no credit, which is what they deserve.
+    seed_lo = min(max(0, start - band), n)
+    seed_hi = max(seed_lo, min(n, start + band))
+    for j in range(seed_lo, seed_hi + 1):
         dp[0][j] = 0.0
     for i in range(1, m + 1):
-        jlo = max(0, start + i - band)
-        jhi = min(n, start + i + band)
+        jhi = max(0, min(n, start + i + band))
+        jlo = min(max(0, start + i - band), jhi)
         row, prev = dp[i], dp[i - 1]
         for j in range(jlo, jhi + 1):
             best = prev[j]  # consensus insertion

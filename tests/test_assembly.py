@@ -530,6 +530,36 @@ def test_mass_block_accuracy_absorbs_local_indel():
     assert aa > 0.85
 
 
+def test_mass_block_accuracy_scores_an_overhanging_contig():
+    """A contig running off either terminus must be anchored on the
+    diagonal it belongs to. Anchoring only wholly-contained diagonals
+    misframes it entirely, and the band is far too narrow to recover."""
+    from borgonovo.assembly import mass_block_accuracy
+
+    ref = "ACDEFGHKLMNPQRSTVWY"
+    # 8 junk residues (more than the band can absorb), then the
+    # reference's first 15: anchored at 0 this used to score 0.0.
+    aa, ma = mass_block_accuracy("W" * 8 + ref[:15], ref)
+    assert aa == pytest.approx(15 / 23)
+    assert ma == pytest.approx(15 / 23)
+    # and the same off the C-terminus
+    aa, _ = mass_block_accuracy(ref[-15:] + "W" * 8, ref)
+    assert aa == pytest.approx(15 / 23)
+
+
+def test_mass_block_accuracy_handles_contig_longer_than_reference():
+    """The DP band must stay inside the reference: a contig longer than
+    the chain used to strand every row at -inf and return a large
+    negative 'identity'."""
+    from borgonovo.assembly import mass_block_accuracy
+
+    ref = "ACDEFGHKLMNPQRST"
+    aa, ma = mass_block_accuracy(ref + "WWWWWWWWWWWW", ref)
+    assert 0.0 <= aa <= 1.0
+    assert aa == pytest.approx(len(ref) / (len(ref) + 12))
+    assert 0.0 <= ma <= 1.0
+
+
 def test_assembly_dataclass_consensus_skips_empty_columns():
     """An Assembly with a zero-depth column should drop it from the
     consensus string rather than emit a placeholder."""

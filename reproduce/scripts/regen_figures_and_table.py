@@ -222,7 +222,9 @@ def uncovered_tail(asmdir, crux, refs_dir, prot="Herceptin"):
         (st, idn), k = max(((best_window(q, r), i) for i, r in enumerate(ci)),
                            key=lambda t: t[0][1])
         if idn >= 0.5 and k == hc_idx:
-            cov[st:st + len(c)] = True
+            # st may be negative (contig overhangs the N-terminus); a bare
+            # slice would wrap around and mark the C-terminus instead.
+            cov[max(0, st):max(0, st + len(c))] = True
     unc = ~cov
     dbm = db_mask(crux, prot, hc)
     print("\n%% --- uncovered-tail statistic (%s heavy chain) ---" % prot)

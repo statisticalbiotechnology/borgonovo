@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from borgonovo.panel_score import (
+    _as_int,
     best_window,
     dedupe_chains,
     fold,
@@ -17,6 +18,9 @@ from borgonovo.panel_score import (
 )
 
 REF = "ACDEFGHKLMNPQRSTVWYACDEFGHKLMNPQRSTVWY"
+#: Same length but *not* a tandem repeat: the overhang tests need a
+#: reference where a shifted placement is not an equally good alternative.
+NREF = "ACDEFGHKLMNPQRSTVWY" + "YWVTSRQPNMLKHGFEDCA"
 
 
 def _write(tmp_path, name, entries):
@@ -47,9 +51,40 @@ def test_best_window_finds_exact_offset():
     assert (start, idn) == (2, 1.0)
 
 
-def test_best_window_rejects_contig_longer_than_reference():
-    ref = np.array([0, 1], dtype=np.int16)
-    assert best_window(np.array([0, 1, 2], dtype=np.int16), ref) == (0, 0.0)
+def test_best_window_places_a_contig_overhanging_the_n_terminus():
+    """A contig running off the start must keep its frame, not be forced
+    onto a contained window (which strands the residues it recovers)."""
+    start, idn = best_window(_as_int("WWW" + NREF[:20]), _as_int(NREF))
+    assert start == -3
+    assert idn == pytest.approx(20 / 23)
+
+
+def test_best_window_places_a_contig_overhanging_the_c_terminus():
+    start, idn = best_window(_as_int(NREF[-20:] + "WWW"), _as_int(NREF))
+    assert start == len(NREF) - 20
+    assert idn == pytest.approx(20 / 23)
+
+
+def test_best_window_prefers_a_full_placement_over_a_terminal_sliver():
+    """Ranking is by match count, not identity, so a short sliver hanging
+    off the end at 100% must not beat a longer placement on the chain."""
+    start, idn = best_window(_as_int(NREF[:19] + "H" * 11), _as_int(NREF))
+    assert start == 0
+    assert idn == pytest.approx(19 / 30)
+
+
+def test_best_window_refuses_an_overlap_below_the_floor():
+    """Half the contig has to land on the chain, so one hanging almost
+    entirely off an end cannot be placed on its last few residues."""
+    start, idn = best_window(_as_int(NREF[:3] + "W" * 30), _as_int(NREF))
+    assert idn < 0.5
+    assert start >= 0
+
+
+def test_best_window_handles_contig_longer_than_reference():
+    ref = np.array([0, 1, 2], dtype=np.int16)
+    start, idn = best_window(np.array([0, 1, 2, 3], dtype=np.int16), ref)
+    assert (start, idn) == (0, pytest.approx(0.75))
 
 
 # ---- assignment semantics --------------------------------------------------

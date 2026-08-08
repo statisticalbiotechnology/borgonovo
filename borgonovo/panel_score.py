@@ -75,6 +75,18 @@ _CONTIG_PATTERNS = ("{prot}.bestpath.fasta", "{prot}.pooled.bestpath.fasta")
 #: shorter chain that happens to be a subsequence on its own.
 _CHAIN_DUP_RATIO = 0.9
 
+#: Shortest overlap an overhanging placement may be scored on: at least
+#: this many residues and at least :data:`_MIN_OVERLAP_FRAC` of the contig
+#: (both capped by the shorter of contig and chain). Without a floor a
+#: contig could be placed on a handful of residues at a chain end, where a
+#: chance match reads as identity 1.0.
+_MIN_OVERLAP_ABS = 10
+_MIN_OVERLAP_FRAC = 0.5
+
+#: Reference padding used to enumerate overhanging offsets; never equal to
+#: a residue code (unknown residues are -1).
+_PAD = np.int16(-32768)
+
 
 def fold(seq: str) -> str:
     """Upper-case and fold isoleucine onto leucine."""
@@ -104,16 +116,52 @@ def read_fasta(path: str) -> Dict[str, str]:
     return {k: fold(v) for k, v in out.items()}
 
 
+def _overlap_floor(q_len: int, ref_len: int) -> int:
+    """Shortest overlap :func:`best_window` will score a placement on."""
+    want = max(_MIN_OVERLAP_ABS, int(np.ceil(_MIN_OVERLAP_FRAC * q_len)))
+    return max(1, min(q_len, ref_len, want))
+
+
 def best_window(q_int: np.ndarray, ref_int: np.ndarray) -> Tuple[int, float]:
     """Best fixed-offset placement of a contig in one reference chain.
 
-    Returns ``(start, identity)``; ``(0, 0.0)`` if the contig cannot fit.
+    The contig may **overhang** either terminus: ``start`` can be negative
+    or run past the chain end. Requiring the contig to fit wholly inside the
+    chain forces one that runs off an end onto a contained window it does
+    not belong to, where it scores near zero and is dropped below
+    ``min_identity`` — so the residues it does recover are reported as
+    uncovered. On nine-protease trastuzumab that cost the entire
+    heavy-chain N-terminus (19 aa, 4.2 points of coverage), because the
+    template carrying it also carried six residues of junk in front.
+
+    Placements are ranked by **absolute match count**, not identity, so a
+    short overhanging sliver cannot outrank a genuine full-length
+    placement, and overlaps below :func:`_overlap_floor` are refused
+    outright; ties go to the longer overlap, then the leftmost start.
+
+    The identity stays over the **whole contig**, so the overhang counts
+    against it: scoring only the overlap would reward hanging a bad tail
+    off the chain end, which reads as identity 1.0 on what is left. For a
+    contig whose best placement is wholly contained, all of this is
+    exactly the previous behaviour.
+
+    Returns ``(start, identity)``; ``(0, 0.0)`` if nothing can be scored.
     """
-    if ref_int.size < q_int.size or q_int.size == 0:
+    n, m = int(q_int.size), int(ref_int.size)
+    if n == 0 or m == 0:
         return 0, 0.0
-    hits = (sliding_window_view(ref_int, q_int.size) == q_int[None, :]).sum(1)
-    start = int(hits.argmax())
-    return start, hits[start] / q_int.size
+    pad = n - 1
+    padded = np.full(m + 2 * pad, _PAD, dtype=np.int16)
+    padded[pad : pad + m] = ref_int
+    hits = (sliding_window_view(padded, n) == q_int[None, :]).sum(1)
+    offs = np.arange(-pad, m)
+    over = np.minimum(m, offs + n) - np.maximum(0, offs)
+    ok = over >= _overlap_floor(n, m)
+    if not ok.any():
+        return 0, 0.0
+    hits = np.where(ok, hits, -1)
+    best = int(np.lexsort((-offs, over, hits))[-1])
+    return int(offs[best]), float(hits[best]) / n
 
 
 def dedupe_chains(refs: Dict[str, str]) -> Dict[str, str]:
@@ -170,7 +218,9 @@ def score_protein(
         fixed += idn * n
         fair += faa * n
         mass += fma * n
-        cov[key][start : start + n] = True
+        # start may be negative or run past the end (overhang); only the
+        # part of the contig that lands on the chain counts as coverage.
+        cov[key][max(0, start) : max(0, start + n)] = True
         assigned += 1
     if not tot:
         return None

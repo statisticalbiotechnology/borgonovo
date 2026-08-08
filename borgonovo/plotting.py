@@ -40,7 +40,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .assembly import _base_residue, load_assembly
-from .panel_score import dedupe_chains
+from .panel_score import best_window, dedupe_chains
 
 logger = logging.getLogger("borgonovo")
 
@@ -181,17 +181,14 @@ class ReferenceTrack:
 
 
 def _best_window(query: np.ndarray, ref: np.ndarray) -> Tuple[int, float]:
-    """Best ungapped start of ``query`` within ``ref`` (both int-encoded),
-    plus the match fraction there. ``(-1, -1.0)`` if ``query`` does not fit."""
-    from numpy.lib.stride_tricks import sliding_window_view
-
-    n = query.size
-    if n == 0 or ref.size < n:
+    """Best ungapped start of ``query`` against ``ref`` (both int-encoded),
+    plus the match fraction over the overlap. The query may overhang either
+    terminus, so ``start`` can be negative or run past the end — see
+    :func:`borgonovo.panel_score.best_window`, whose ranking and overlap
+    floor this shares. ``(-1, -1.0)`` if nothing can be scored."""
+    if query.size == 0 or ref.size == 0:
         return -1, -1.0
-    windows = sliding_window_view(ref, n)
-    matches = (windows == query[None, :]).sum(axis=1)
-    s = int(matches.argmax())
-    return s, float(matches[s]) / n
+    return best_window(query, ref)
 
 
 def _template_consensus(
