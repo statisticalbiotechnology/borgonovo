@@ -688,8 +688,11 @@ def plot_reference_coverage(
                 color="white",
                 fontweight="bold",
                 clip_on=True,
+                # Just enough halo to lift the label off the coloured bar.
+                # The stroke is centred on the glyph outline, so half of it
+                # bleeds inward: at 1.5 pt it swallowed 5.5 pt stems.
                 path_effects=[
-                    pe.withStroke(linewidth=1.5, foreground="black")
+                    pe.withStroke(linewidth=0.6, foreground="black")
                 ],
             )
         # Signal peptide and glyco sites annotate the DB track (they explain

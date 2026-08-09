@@ -139,6 +139,7 @@ def make_figures(asmdir, crux, refs_dir, figdir):
                 out = os.path.join(figdir, f"cov_Herceptin_{tag}.pdf")
                 render_tracks({name: tracks[name]}, out,
                               db_tracks={name: dbm} if dbm else None,
+                              protein_label=f"trastuzumab {tag}",
                               group_order=ORDER, title="", legend=False,
                               fig_width=3.5, max_rows=4, row_inch=0.030)
                 print(f"  wrote {os.path.basename(out)}")
@@ -152,6 +153,11 @@ def make_figures(asmdir, crux, refs_dir, figdir):
                              if prot in SIGNAL_PEPTIDES else None),
             glyco_sites={name: GLYCO[prot]} if prot in GLYCO else None,
             db_tracks={name: dbm} if dbm else None,
+            # The default label is the last pipe-delimited segment of the
+            # FASTA id, which is noisy (APOA4_HUMAN) and for two proteins
+            # is a name the manuscript never uses: FA11_HUMAN for F11,
+            # IC1_HUMAN for SERPING1. Label each panel as Table 1 does.
+            protein_label=prot,
             group_order=ORDER, title="", legend=legend,
             fig_width=(6.3 if prot == "APOA4" else 3.5),
             max_rows=4, row_inch=0.030)
