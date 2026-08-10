@@ -16,6 +16,7 @@ import torch
 from casanovo.data import ms_io, psm
 from casanovo.denovo.model_runner import ModelRunner
 
+from .provenance import record as provenance_record
 from .assembly import (
     assembly_sequences,
     build_assembly,
@@ -111,6 +112,7 @@ def _write_profiles(
     precursor_charge,
     precursor_mass,
     model,
+    provenance=None,
 ):
     """Serialize per-spectrum profiles + precursor/vocab metadata to the
     ``profile`` ``.npz`` schema (documented in :mod:`borgonovo.backends`).
@@ -138,6 +140,10 @@ def _write_profiles(
         vocab_tokens=np.asarray(vocab_tokens),
         stop_int=np.int32(model.stop_token),
         decoding_order=("C_to_N" if model.tokenizer.reverse else "N_to_C"),
+        # Extra string keys: load_profiles reads its keys by name and
+        # never validates the key set, so these are invisible to older
+        # readers (see borgonovo.provenance).
+        **{k: np.str_(v) for k, v in (provenance or {}).items()},
     )
 
 
@@ -233,6 +239,12 @@ class BorgonovoRunner(ModelRunner):
             precursor_charge,
             precursor_mass,
             model,
+            provenance=provenance_record(
+                backend="casanovo",
+                model=self.model_filename,
+                config=getattr(self.config, "file", None),
+                max_charge=max_charge,
+            ),
         )
         logger.info(
             "Wrote %d spectrum profiles to %s", len(lengths), profile_path
