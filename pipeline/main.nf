@@ -28,6 +28,17 @@ params.gapped           = false  // banded gapped recruit (superseded by mass_aw
 // per-subcommand `--backend`, which both the current and the older CLI
 // accept (the newer CLI also has a group-level `--backend`).
 params.backend          = 'casanovo'
+// Deposited Pairwise Attention 1.1 checkpoint. Fetched once, and only when
+// `--backend pairwise_dev` is selected without an explicit `--model`: unlike
+// casanovo, the pairwise backend has no download path of its own and takes
+// `model` as a required argument, so without this the run dies at model load.
+params.pa_model_url     = 'https://figshare.scilifelab.se/ndownloader/files/67265738'
+// Optional integrity pin. Six near-identical ~577 MB checkpoints exist on the
+// reference host and their names do not distinguish them, so identify the one
+// that actually ran by content: set this and the fetch verifies it.
+params.pa_model_sha256  = null
+// Where the fetched checkpoint is cached between runs (storeDir).
+params.model_cache      = "${params.outdir}/checkpoints"
 // Charge gate applied to the input spectra, threaded through profile and
 // assemble so they agree. Null omits the flag entirely — required, because
 // `--max-charge` only exists on newer borgonovo. The pairwise_dev backend's
@@ -233,6 +244,54 @@ process CASANOVO_ORIGINAL {
 // `--compare` baseline path.
 
 // Per-spectrum first-pass profile (.npz)
+// An explicit --model always wins; otherwise use the fetched checkpoint if
+// one was staged, and fall back to letting the backend resolve its own.
+def model_argument(model_ckpt) {
+    if (params.model)                   return "--model '${params.model}'"
+    if (model_ckpt.name != 'NO_MODEL')  return "--model '${model_ckpt}'"
+    return ""
+}
+
+process FETCH_PA_MODEL {
+    // storeDir, not publishDir: the checkpoint is ~577 MB and must be fetched
+    // once per machine, not once per spectrum file, and it should survive
+    // between runs.
+    storeDir params.model_cache
+
+    output:
+    path 'pairwise_pa11.ckpt', emit: model
+
+    script:
+    def want = params.pa_model_sha256
+    """
+    set -euo pipefail
+    code=\$(curl -sSL --retry 3 --retry-delay 5 \
+             -w '%{http_code}' -o pairwise_pa11.ckpt '${params.pa_model_url}')
+    # Guard the status explicitly. figshare answers 202 with an empty body
+    # while a deposit is still being prepared, and curl treats every 2xx as
+    # success -- so an unguarded fetch leaves a 0-byte file that only fails
+    # much later, inside the model load, looking like a model bug.
+    if [ "\$code" != 200 ]; then
+        echo "checkpoint fetch returned HTTP \$code (expected 200): ${params.pa_model_url}" >&2
+        echo "202 usually means the deposit is not published or still being prepared." >&2
+        exit 1
+    fi
+    size=\$(stat -c%s pairwise_pa11.ckpt)
+    if [ "\$size" -lt 100000000 ]; then
+        echo "checkpoint is only \$size bytes; expected a ~577 MB .ckpt" >&2
+        exit 1
+    fi
+    ${ want ? """
+    got=\$(sha256sum pairwise_pa11.ckpt | cut -d' ' -f1)
+    if [ "\$got" != "${want}" ]; then
+        echo "checkpoint sha256 \$got != expected ${want}" >&2
+        exit 1
+    fi
+    echo "checkpoint sha256 verified: \$got"
+    """ : 'sha256sum pairwise_pa11.ckpt' }
+    """
+}
+
 process PROFILE_LCA {
     tag "$accession / ${spectrum_file.name}"
     publishDir "${params.outdir}/profiles/${accession}", mode: 'copy'
@@ -240,12 +299,15 @@ process PROFILE_LCA {
 
     input:
     tuple val(accession), path(spectrum_file)
+    // NO_MODEL when the backend supplies its own weights (casanovo downloads
+    // a release when --model is absent); the fetched .ckpt otherwise.
+    path model_ckpt
 
     output:
     tuple val(accession), val("${spectrum_file.baseName}"), path("${spectrum_file.baseName}.npz"), emit: npz
 
     script:
-    def model_arg  = params.model  ? "--model '${params.model}'"   : ""
+    def model_arg  = model_argument(model_ckpt)
     def config_arg = params.config ? "--config '${params.config}'" : ""
     def charge_arg = params.max_charge ? "--max-charge ${params.max_charge}" : ""
     """
@@ -302,13 +364,14 @@ process REDECODE_LCA {
 
     input:
     tuple val(accession), path(spectrum_file), path(consensus)
+    path model_ckpt
 
     output:
     tuple val(accession), val("${spectrum_file.baseName}"), path("${spectrum_file.baseName}.mztab"), emit: mztab
     tuple val(accession), path("${spectrum_file.baseName}.log"),                                     emit: log
 
     script:
-    def model_arg  = params.model  ? "--model '${params.model}'"   : ""
+    def model_arg  = model_argument(model_ckpt)
     def config_arg = params.config ? "--config '${params.config}'" : ""
     def charge_arg = params.max_charge ? "--max-charge ${params.max_charge}" : ""
     """
@@ -799,7 +862,13 @@ workflow {
     // Stages: PROFILE (per spectrum) → ASSEMBLE (per accession) →
     // REDECODE (per spectrum, biased by consensus).
     if (params.use_consensus) {
-        PROFILE_LCA(spectrum_files)
+        // The pairwise backend has no download path of its own, so fetch the
+        // deposited checkpoint unless the user named one.
+        pa_model = (!params.model && params.backend == 'pairwise_dev')
+            ? FETCH_PA_MODEL().model
+            : Channel.value(file("${projectDir}/assets/NO_MODEL"))
+
+        PROFILE_LCA(spectrum_files, pa_model)
 
         // Group profiles per antibody (across all enzyme digests) before
         // assembly, so each layout builds from one antibody's reads only.
@@ -816,7 +885,7 @@ workflow {
         redecode_in = spectrum_files
             .map { acc, f -> tuple(antibody_key(f.baseName), f) }
             .combine(ASSEMBLE_LCA.out.consensus, by: 0)
-        REDECODE_LCA(redecode_in)
+        REDECODE_LCA(redecode_in, pa_model)
         rdc_mztabs = REDECODE_LCA.out.mztab.map { acc, base, f -> f }.collect()
         bestpath_fastas = ASSEMBLE_LCA.out.bestpath.map { acc, f -> f }.collect()
     } else {
