@@ -638,9 +638,24 @@ def redecode(
             alpha=alpha,
             max_charge=max_charge,
         )
-        utils.log_annotate_report(
-            runner.writer.psms, start_time=start_time, end_time=time.time()
-        )
+        # The backend contract (see backends.py) is from_cli/profile/
+        # redecode; a `writer` is a casanovo ModelRunner detail that a
+        # third-party backend need not have. Reaching for it unguarded
+        # made every redecode with a non-casanovo backend exit non-zero
+        # *after* writing its results correctly, which silently aborts
+        # any caller running under `set -e`.
+        writer = getattr(runner, "writer", None)
+        if writer is not None:
+            utils.log_annotate_report(
+                writer.psms, start_time=start_time, end_time=time.time()
+            )
+        else:
+            logger.info(
+                "Re-decoding done in %.2f s (backend %s reports no PSM "
+                "writer, so no annotation report)",
+                time.time() - start_time,
+                backend,
+            )
 
 
 @main.command(name="redecode-profiles", cls=_SharedParams)
