@@ -15,8 +15,24 @@ params.reference_fasta  = null   // reference protein FASTA for accuracy assessm
                                   // if null and --compare is set, fetches Herceptin from UniProt
 params.compare          = false  // run both lcasanovo and upstream casanovo and compare
 params.use_consensus    = false  // additionally run profile → assemble → redecode
-params.tol_da           = 0.05   // consensus layout node binning tolerance (abs Da)
 params.redecode_alpha   = 0.5    // prior blend weight for second-pass decoding
+// Template-bootstrap assembly knobs (see `borgonovo assemble -h`). These
+// replaced the mass-coordinate DAG's `--tol-da` node binning, which the
+// assembler no longer has.
+params.closure_ppm      = 50.0   // mass closure ppm selecting the scaffold reads
+params.prune_frac       = 0.4    // drop columns below this fraction of median depth
+params.mass_aware       = true   // isobaric-aware recruit alignment (recommended)
+params.gapped           = false  // banded gapped recruit (superseded by mass_aware)
+// De novo backend driving profile/redecode: a registered name ('casanovo',
+// 'pairwise_dev') or a 'package.module:Class' runner path. Passed as the
+// per-subcommand `--backend`, which both the current and the older CLI
+// accept (the newer CLI also has a group-level `--backend`).
+params.backend          = 'casanovo'
+// Charge gate applied to the input spectra, threaded through profile and
+// assemble so they agree. Null omits the flag entirely — required, because
+// `--max-charge` only exists on newer borgonovo. The pairwise_dev backend's
+// published seven-protein result uses 4.
+params.max_charge       = null
 // Software environments (override per machine/cluster, e.g.
 // `--lca_env /shared/envs/lcasanovo`). Conda env path or name; a cluster
 // using containers instead can override these per-process in a config.
@@ -231,19 +247,25 @@ process PROFILE_LCA {
     script:
     def model_arg  = params.model  ? "--model '${params.model}'"   : ""
     def config_arg = params.config ? "--config '${params.config}'" : ""
+    def charge_arg = params.max_charge ? "--max-charge ${params.max_charge}" : ""
     """
     borgonovo profile \\
         ${model_arg} \\
         ${config_arg} \\
+        --backend '${params.backend}' \\
+        ${charge_arg} \\
         --output_dir . \\
         --output_root "${spectrum_file.baseName}" \\
         "${spectrum_file}"
     """
 }
 
-// Build the mass-coordinate consensus DAG across all profiles for an
-// accession. Emits ``consensus.npz`` and the alignment-only candidate
-// ``bestpath.fasta``. Pure data stage — no GPU required.
+// Build the template-bootstrap consensus across all profiles for an
+// accession: mass-closure survivors seed clean scaffolds, then every read
+// is recruited and confidence-voted into the existing columns. Emits
+// ``consensus.npz`` (templates + per-spectrum placements) and the
+// per-template contigs ``bestpath.fasta``. Pure data stage — no GPU, no
+// backend required.
 process ASSEMBLE_LCA {
     tag "$accession"
     publishDir "${params.outdir}/consensus/${accession}", mode: 'copy'
@@ -257,11 +279,17 @@ process ASSEMBLE_LCA {
     tuple val(accession), path("${accession}.bestpath.fasta"), emit: bestpath
 
     script:
+    def align_arg = params.mass_aware ? "--mass-aware"
+                  : (params.gapped ? "--gapped" : "")
+    def charge_arg = params.max_charge ? "--max-charge ${params.max_charge}" : ""
     """
     borgonovo assemble \\
         --output_dir . \\
         --output_root "${accession}" \\
-        --tol-da ${params.tol_da} \\
+        --closure-ppm ${params.closure_ppm} \\
+        --prune-frac ${params.prune_frac} \\
+        ${align_arg} \\
+        ${charge_arg} \\
         profiles/*.npz
     """
 }
@@ -282,10 +310,13 @@ process REDECODE_LCA {
     script:
     def model_arg  = params.model  ? "--model '${params.model}'"   : ""
     def config_arg = params.config ? "--config '${params.config}'" : ""
+    def charge_arg = params.max_charge ? "--max-charge ${params.max_charge}" : ""
     """
     borgonovo redecode \\
         ${model_arg} \\
         ${config_arg} \\
+        --backend '${params.backend}' \\
+        ${charge_arg} \\
         --consensus "${consensus}" \\
         --alpha ${params.redecode_alpha} \\
         --output_dir . \\
@@ -450,6 +481,10 @@ EOF
 // Mirrors COMPARE_PREDICTIONS but adds the consensus-aware candidates.
 process COMPARE_PREDICTIONS_FULL {
     publishDir "${params.outdir}", mode: 'copy'
+    // Needs `borgonovo.assembly.mass_block_accuracy` for the fair
+    // (indel-absorbing, isobaric-aware) identity columns; without the env
+    // it silently degrades to nan.
+    conda params.lca_env
 
     input:
     path lcasanovo_mztabs, stageAs: "lcasanovo/*"
