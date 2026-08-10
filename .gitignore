@@ -50,3 +50,5 @@ venv/
 .idea/
 .vscode/
 .DS_Store
+# Claude Code settings are per-developer (machine-specific allow rules)
+.claude/
