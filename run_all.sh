@@ -93,6 +93,7 @@ assemble  <out>/panel6/<protein>.consensus.npz  borgonovo assemble
 figures   paper/figures/coverage_{hc,lc}.pdf    paper/scripts/tras_tracks.py
 figures   paper/figures/cov_*.pdf               paper/scripts/regen_figures_and_table.py
 figures   paper/figures/glycosite_recovery.pdf  paper/scripts/glycosite_figure.py
+figures   paper/figures/depth_accuracy.pdf     paper/scripts/depth_accuracy.py
 tables    tab:panel + uncovered-tail stat       paper/scripts/regen_figures_and_table.py
 tables    tab:assembly                          paper/scripts/assembly_table.py
 tables    tab:redecode                          paper/scripts/redecode_table.py
@@ -183,6 +184,13 @@ stage_figures () {
     python "$REPO/paper/scripts/regen_figures_and_table.py" "$ASM_PANEL" \
         --crux "$CRUX" --refs "$REFS" --figdir "$FIGDIR" \
         2>&1 | tee "$LOGS/panel.log"
+
+    echo "-- Figure 5: consensus identity vs read depth"
+    python "$REPO/paper/scripts/depth_accuracy.py" \
+        --refs "$REFS" --panel-asm "$ASM_PANEL" \
+        --tras-consensus "$ASM_TRAS/Herceptin9.consensus.npz" \
+        --figdir "$FIGDIR" \
+        2>&1 | tee "$LOGS/fig_depth_accuracy.log" | tail -3
 
     echo "-- Figure 3: N-glycosite recovery (rebuilds its own assemblies)"
     python "$REPO/paper/scripts/glycosite_figure.py" --figdir "$FIGDIR" \
