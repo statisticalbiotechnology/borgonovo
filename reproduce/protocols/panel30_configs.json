@@ -1,0 +1,42 @@
+[
+  {
+    "name": "borgonovo_default",
+    "method": "borgonovo",
+    "prune_frac": 0.4,
+    "prefilter": 0,
+    "aligner": "ungapped",
+    "provenance": "published default (--closure-ppm 50 --prune-frac 0.4), as used for every borgonovo assembly in the manuscript; no panel sequence involved"
+  },
+  {
+    "name": "borgonovo_transferred",
+    "method": "borgonovo",
+    "prune_frac": 0.2,
+    "prefilter": 70,
+    "aligner": "ungapped",
+    "provenance": "selected on Herceptin HTA development data (krakatoa+vesuvius) by best worst-case neutral F1 over a 50-cell sweep; dev F1 krakatoa 0.6827 vesuvius 0.7652"
+  },
+  {
+    "name": "alps_readme_k6",
+    "method": "alps",
+    "k": 6,
+    "c": 10,
+    "prefilter": 0,
+    "provenance": "ALPS README recommendation and the value used in its own published analysis; c=10 is the documented default; dev F1 krakatoa 0.3946 vesuvius 0.4441"
+  },
+  {
+    "name": "alps_readme_k7",
+    "method": "alps",
+    "k": 7,
+    "c": 10,
+    "prefilter": 0,
+    "provenance": "the other ALPS README recommendation; dev F1 krakatoa 0.3431 vesuvius 0.4300"
+  },
+  {
+    "name": "alps_transferred",
+    "method": "alps",
+    "k": 6,
+    "c": 20,
+    "prefilter": 90,
+    "provenance": "selected on Herceptin HTA development data by the SAME rule as borgonovo_transferred (best worst-case neutral F1); dev F1 krakatoa 0.7305 vesuvius 0.7832"
+  }
+]
