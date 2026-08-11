@@ -213,6 +213,62 @@ row the data selects.
 
 Every grid cell is deposited, including ALPS-favourable ones.
 
+## 10b. Amendment: matched borgonovo sweep (pre-committed 2026-08-11)
+
+**Why this amendment exists.** The original design froze borgonovo and
+oracle-tuned ALPS, to defuse "the authors tuned themselves and not the
+competitor". It worked, and it bit in the opposite direction: over 465
+cells a tuned ALPS reached F1 0.9856 against frozen borgonovo's 0.9376,
+and the winning ALPS cell leans on a read-confidence prefilter keeping
+only 17,855 of 65,176 reads (27%), a knob borgonovo was never offered.
+The measured comparison is therefore currently *frozen borgonovo vs tuned
+ALPS*, which is not the question the paper turns on.
+
+Also disclosed: the reported ALPS optimum sits outside the originally
+pre-registered axes. The optimum landed on two boundaries (k=9 maximum,
+c=10 minimum) with F1 still rising, so the grid was extended to k in
+{9,10,11,12,14,16}, c in {2,3,5,10,20} and prefilter in {70,80,90}, 90
+further cells. The extension can only help ALPS and is reported as a
+deviation.
+
+**What is fixed here, before the matched run.**
+
+1. **Identical read subsets.** For each prefilter threshold the read
+   subset is computed once, by mean per-residue argmax confidence, and
+   the *same* subset is given to both assemblers. Thresholds: mean
+   confidence in {0, 50, 70, 80, 90} (x100), matching the ALPS grid.
+   `paper/scripts/filter_profiles.py` writes the subset `.npz`; the ALPS
+   CSV for the same threshold is exported from that same subset.
+2. **borgonovo axes.** `--prune-frac` in {0.0, 0.2, 0.4, 0.6, 0.8}, the
+   nearest analogue of ALPS's contig-count parameter `c`, crossed with
+   recruit aligner in {ungapped (default), --mass-aware}. Held fixed:
+   `--closure-ppm 50`, `--max-charge 4`. Grid = 5 x 5 x 2 = **50 cells**.
+3. **Selection rule.** Identical to ALPS's: maximise neutral F1
+   (section 6) on P1; ties broken toward the *default* configuration
+   (prune-frac 0.4, ungapped), so ties never manufacture a borgonovo win.
+4. **Both cells are reported, always.** The results table carries BOTH
+   rows and neither is omitted:
+   - **frozen-vs-default**: borgonovo at its published flags against ALPS
+     at its literature default (k=7, c=20). Neither tuned.
+   - **tuned-vs-tuned**: borgonovo best-of-50 against ALPS best-of-465.
+     Note the remaining asymmetry in favour of ALPS (465 vs 50 cells) and
+     do not present it as if it favoured borgonovo.
+   Reporting only whichever cell flatters borgonovo is forbidden.
+5. **Pre-committed outcome.** If tuned ALPS still exceeds tuned
+   borgonovo, that is the reported result, the positioning claim at
+   `borgonovo.tex:743-755` is rewritten to concede, and the paper's
+   contribution is restated around where each method wins (contig
+   contiguity, redundancy, CDR recovery, per-spectrum re-decoding) rather
+   than around beating ALPS. No further tuning rounds are run to chase a
+   win: this amendment authorises exactly one matched sweep.
+
+**Already refuted by measurement, regardless of the above.** ALPS's
+variable-region recall on these reads is 0.978-0.982, so it is neither
+"fragmented" nor "confined to constant regions" here; the inherited
+AbNovoBench characterisation at `borgonovo.tex:739-741` and the
+flat-overlap stand-in at `753-755` must be corrected whichever way the
+matched sweep lands.
+
 ## 11. Legal constraint
 
 `ALPS.jar` carries no software licence and the weighted-de-Bruijn
