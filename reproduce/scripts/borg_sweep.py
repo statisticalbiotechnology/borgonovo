@@ -77,7 +77,10 @@ def main() -> int:
     ap.add_argument("--workdir", required=True)
     ap.add_argument("--reference", required=True)
     ap.add_argument("--tag", required=True)
-    ap.add_argument("--profile-dir", required=True)
+    ap.add_argument("--profile-dir", default=None)
+    ap.add_argument("--profiles", nargs="+", default=None,
+                    help="explicit profile .npz list (overrides "
+                         "--profile-dir/protease naming)")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
@@ -88,22 +91,25 @@ def main() -> int:
     filt = os.path.join(HERE, "filter_profiles.py")
 
     # --- read subsets, computed once and shared with the ALPS side -------
+    if args.profiles:
+        sources = list(args.profiles)
+    elif args.profile_dir:
+        sources = [os.path.join(args.profile_dir,
+                                f"Peng2021_Herceptin_{p}.npz")
+                   for p in PROTEASES]
+    else:
+        ap.error("need --profiles or --profile-dir")
+
     subsets = {}
     for pre in PREFILTERS:
         if pre == 0:
-            subsets[pre] = [
-                os.path.join(args.profile_dir,
-                             f"Peng2021_Herceptin_{p}.npz")
-                for p in PROTEASES
-            ]
+            subsets[pre] = list(sources)
             continue
         d = os.path.join(sub_root, f"{args.tag}_pre{pre}")
         os.makedirs(d, exist_ok=True)
         outs = []
-        for p in PROTEASES:
-            src = os.path.join(args.profile_dir,
-                               f"Peng2021_Herceptin_{p}.npz")
-            dst = os.path.join(d, f"Peng2021_Herceptin_{p}.npz")
+        for src in sources:
+            dst = os.path.join(d, os.path.basename(src))
             if not os.path.exists(dst):
                 subprocess.run(
                     [sys.executable, filt, src, dst,
