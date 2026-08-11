@@ -32,6 +32,15 @@ params.backend          = 'casanovo'
 // `--backend pairwise_dev` is selected without an explicit `--model`: unlike
 // casanovo, the pairwise backend has no download path of its own and takes
 // `model` as a required argument, so without this the run dies at model load.
+//
+// Comma-separated: sources are tried in order until one serves bytes that
+// pass the checks in FETCH_PA_MODEL. More than one is worth having, because
+// the Figshare source below does NOT currently work for scripted downloads:
+// as of 2026-08-11 figshare.scilifelab.se answers every non-browser request
+// (the portal root included) with HTTP 202 and x-amzn-waf-action=challenge.
+// It remains the right thing to *cite*; it cannot be the only thing a
+// pipeline *fetches from*. See pairwise_dev docker/README.md, "Publishing a
+// checkpoint", for mirrors that are reachable by script.
 params.pa_model_url     = 'https://figshare.scilifelab.se/ndownloader/files/67265738'
 // Optional integrity pin. Six near-identical ~577 MB checkpoints exist on the
 // reference host and their names do not distinguish them, so identify the one
@@ -262,33 +271,80 @@ process FETCH_PA_MODEL {
     path 'pairwise_pa11.ckpt', emit: model
 
     script:
-    def want = params.pa_model_sha256
+    def want    = params.pa_model_sha256
+    def sources = params.pa_model_url.toString().split(',')
+                        .collect { it.trim() }.findAll { it }
+    // Pre-joined rather than interpolated with a closure: a nested
+    // GString inside ${...} is exactly the sort of thing that parses
+    // differently than it reads.
+    def url_list = sources.collect { "'" + it + "'" }.join(' ')
     """
     set -euo pipefail
-    code=\$(curl -sSL --retry 3 --retry-delay 5 \
-             -w '%{http_code}' -o pairwise_pa11.ckpt '${params.pa_model_url}')
-    # Guard the status explicitly. figshare answers 202 with an empty body
-    # while a deposit is still being prepared, and curl treats every 2xx as
-    # success -- so an unguarded fetch leaves a 0-byte file that only fails
-    # much later, inside the model load, looking like a model bug.
-    if [ "\$code" != 200 ]; then
-        echo "checkpoint fetch returned HTTP \$code (expected 200): ${params.pa_model_url}" >&2
-        echo "202 usually means the deposit is not published or still being prepared." >&2
+
+    fetch_one() {
+        url=\$1
+        echo "trying \$url" >&2
+        # -D so the response headers can be inspected: the status alone
+        # does not distinguish the failure modes below.
+        code=\$(curl -sSL --retry 3 --retry-delay 5 -D headers.txt \\
+                 -w '%{http_code}' -o candidate.ckpt "\$url" || echo 000)
+
+        if [ "\$code" != 200 ]; then
+            echo "  HTTP \$code (expected 200)" >&2
+            # A 2xx is not success here. figshare.scilifelab.se sits
+            # behind an AWS WAF that answers *every* scripted request --
+            # the portal root included -- with 202 and an empty body, and
+            # a browser User-Agent with 403. Verified 2026-08-11; do not
+            # read that 202 as "the deposit is still being prepared".
+            if grep -qi 'x-amzn-waf-action' headers.txt 2>/dev/null; then
+                echo "  the host is behind an AWS WAF bot challenge and" \\
+                     "is refusing scripted downloads." >&2
+                echo "  Fetch it once in a browser and pass the local" \\
+                     "path with --model, or add a mirror to" \\
+                     "--pa_model_url (comma-separated)." >&2
+            elif [ "\$code" = 202 ]; then
+                echo "  202 with no WAF header: on figshare this means" \\
+                     "the deposit is unpublished or still being prepared." >&2
+            elif [ "\$code" = 401 ] || [ "\$code" = 403 ]; then
+                echo "  the file is not publicly readable." >&2
+            fi
+            return 1
+        fi
+
+        # An HTML error or consent page served with HTTP 200 is the other
+        # way this silently yields a file that is not a checkpoint.
+        if head -c 64 candidate.ckpt | grep -qiE '(<!doctype|<html)'; then
+            echo "  served an HTML page, not a checkpoint" >&2
+            return 1
+        fi
+
+        size=\$(stat -c%s candidate.ckpt)
+        if [ "\$size" -lt 100000000 ]; then
+            echo "  only \$size bytes; expected a ~577 MB .ckpt" >&2
+            return 1
+        fi
+        ${ want ? """
+        got=\$(sha256sum candidate.ckpt | cut -d' ' -f1)
+        if [ "\$got" != "${want}" ]; then
+            echo "  sha256 \$got != expected ${want}" >&2
+            return 1
+        fi
+        echo "  sha256 verified: \$got" >&2
+        """ : '' }
+        mv candidate.ckpt pairwise_pa11.ckpt
+        return 0
+    }
+
+    ok=0
+    for url in ${url_list}; do
+        if fetch_one "\$url"; then ok=1; break; fi
+        rm -f candidate.ckpt headers.txt
+    done
+    if [ "\$ok" != 1 ]; then
+        echo "no source served the PA checkpoint; see the diagnoses above" >&2
         exit 1
     fi
-    size=\$(stat -c%s pairwise_pa11.ckpt)
-    if [ "\$size" -lt 100000000 ]; then
-        echo "checkpoint is only \$size bytes; expected a ~577 MB .ckpt" >&2
-        exit 1
-    fi
-    ${ want ? """
-    got=\$(sha256sum pairwise_pa11.ckpt | cut -d' ' -f1)
-    if [ "\$got" != "${want}" ]; then
-        echo "checkpoint sha256 \$got != expected ${want}" >&2
-        exit 1
-    fi
-    echo "checkpoint sha256 verified: \$got"
-    """ : 'sha256sum pairwise_pa11.ckpt' }
+    sha256sum pairwise_pa11.ckpt
     """
 }
 
