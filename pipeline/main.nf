@@ -47,8 +47,8 @@ params.max_charge       = null
 // Software environments (override per machine/cluster, e.g.
 // `--lca_env /shared/envs/lcasanovo`). Conda env path or name; a cluster
 // using containers instead can override these per-process in a config.
-params.lca_env          = '/home/lukask/miniconda3/envs/lcasanovo'
-params.orig_env         = '/home/lukask/miniconda3/envs/casanovo_orig'
+params.lca_env          = '/home/lukask/.conda/envs/lcasanovo'
+params.orig_env         = '/home/lukask/.conda/envs/casanovo_orig'
 
 // ---------------------------------------------------------------------------
 // Helpers
