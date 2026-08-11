@@ -83,7 +83,17 @@ def main() -> int:
     ap.add_argument("--max-charge", type=int, default=4)
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--ks", type=int, nargs="+", default=None)
+    ap.add_argument("--cs", type=int, nargs="+", default=None)
+    ap.add_argument("--encodings", nargs="+", default=None)
+    ap.add_argument("--prefilters", type=int, nargs="+", default=None)
     args = ap.parse_args()
+
+    global KS, CS, ENCODINGS, PREFILTERS
+    KS = args.ks or KS
+    CS = args.cs or CS
+    ENCODINGS = args.encodings or ENCODINGS
+    PREFILTERS = args.prefilters or PREFILTERS
 
     W = args.workdir
     os.makedirs(os.path.join(W, "in"), exist_ok=True)
