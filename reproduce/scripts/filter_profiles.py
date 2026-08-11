@@ -30,8 +30,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("in_npz")
     ap.add_argument("out_npz")
-    ap.add_argument("--min-conf", type=float, required=True,
+    ap.add_argument("--min-conf", type=float, default=0.0,
                     help="threshold on mean argmax confidence, 0-100 scale")
+    ap.add_argument("--fraction", type=float, default=None,
+                    help="control 7(c): keep a random fraction of reads")
+    ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
     d = np.load(args.in_npz, allow_pickle=False)
@@ -45,6 +48,14 @@ def main() -> int:
         if b <= a:
             continue
         keep[i] = (100.0 * P[a:b].max(axis=1).mean()) >= args.min_conf
+
+    if args.fraction is not None:
+        rng = np.random.default_rng(args.seed)
+        idx = np.flatnonzero(keep)
+        n_take = int(round(args.fraction * len(idx)))
+        chosen = rng.choice(idx, size=n_take, replace=False)
+        keep = np.zeros(len(lengths), dtype=bool)
+        keep[chosen] = True
 
     out = {}
     for k in d.files:
