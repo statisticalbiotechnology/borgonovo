@@ -94,6 +94,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--min-len", type=int, default=5)
     ap.add_argument("--shuffle-conf", action="store_true",
                     help="control 7(d): permute confidences within each read")
+    ap.add_argument("--conf-multiply", type=float, default=1.0,
+                    help="control 7(e): scale every encoded confidence by "
+                         "this exact factor. ALPS weights k-mers by a "
+                         "NORMALISED weighted geometric mean "
+                         "(B.java:181-204), so w -> alpha*w for every edge "
+                         "and the greedy argmax is unchanged; output must "
+                         "be byte-identical.")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--manifest", default=None)
     args = ap.parse_args(argv)
@@ -156,6 +163,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.shuffle_conf:
                 c = c[rng.permutation(len(c))]
             alc = encode_conf(c, args.conf_scale, target)
+            if args.conf_multiply != 1.0:
+                alc = np.rint(alc * args.conf_multiply).astype(int)
             if args.min_alc and float(alc.mean()) < args.min_alc:
                 dropped["below_min_alc"] += 1
                 continue

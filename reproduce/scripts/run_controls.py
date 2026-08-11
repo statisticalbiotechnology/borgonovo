@@ -82,12 +82,13 @@ def run_borg(profiles, prune, aligner, cell):
 
 
 def export(out_csv, profiles, scale="alc-floor5", min_alc=0, shuffle=False,
-           seed=0, alc_ref=None):
+           seed=0, alc_ref=None, multiply=1.0):
     if os.path.exists(out_csv):
         return out_csv
     cmd = [sys.executable, os.path.join(HERE, "export_alps.py"), out_csv,
            *profiles, "--conf-scale", scale, "--max-charge", "4",
-           "--min-alc", str(min_alc), "--seed", str(seed)]
+           "--min-alc", str(min_alc), "--seed", str(seed),
+           "--conf-multiply", str(multiply)]
     if shuffle:
         cmd.append("--shuffle-conf")
     if scale == "alc-quantile":
@@ -123,14 +124,19 @@ def main() -> int:
     # ---- 7(e) rescale invariance -------------------------------------
     if "7e" in args.which:
         print("== 7(e) rescale invariance ==", flush=True)
-        a = export(os.path.join(C, "inv_floor5.csv"), base, "alc-floor5")
-        b = export(os.path.join(C, "inv_unit.csv"), base, "unit")
-        fa = run_alps(args.jar, a, 7, 20, os.path.join(C, "inv_floor5"))
-        fb = run_alps(args.jar, b, 7, 20, os.path.join(C, "inv_unit"))
+        # A TRUE uniform rescale: the same encoding multiplied by an exact
+        # integer factor. (Comparing alc-floor5 against the 'unit' encoding
+        # is NOT a rescale, it is a different quantisation with a different
+        # floor, and it correctly fails this test.)
+        a = export(os.path.join(C, "inv_x1.csv"), base, "alc-floor5")
+        b = export(os.path.join(C, "inv_x2.csv"), base, "alc-floor5",
+                   multiply=2.0)
+        fa = run_alps(args.jar, a, 7, 20, os.path.join(C, "inv_x1"))
+        fb = run_alps(args.jar, b, 7, 20, os.path.join(C, "inv_x2"))
         same = (os.path.exists(fa) and os.path.exists(fb)
                 and open(fa, "rb").read() == open(fb, "rb").read())
-        print(f"  byte-identical: {same}", flush=True)
-        rows.append(dict(control="7e", arm="rescale_invariance",
+        print(f"  x2 uniform rescale byte-identical: {same}", flush=True)
+        rows.append(dict(control="7e", arm="rescale_invariance_x2",
                          identical=bool(same)))
 
     # ---- 7(d) confidence shuffle -------------------------------------
