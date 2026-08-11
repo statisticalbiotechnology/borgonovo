@@ -108,9 +108,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     vocab = [str(t) for t in meta["vocab"]]
     residues = [_base_residue(t) for t in vocab]
 
+    stop_int = int(meta["stop_int"])
     rng = np.random.default_rng(args.seed)
     n_read = len(reads)
     dropped: Counter = Counter()
+    skipped_mod_tokens = 0
     rows = 0
 
     with open(args.out_csv, "w", newline="") as fh:
@@ -121,15 +123,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             toks = prof.argmax(axis=1)
             conf = prof.max(axis=1)
 
-            # Truncate at the first token with no base residue (stop/pad).
+            # Truncate at the STOP token. Tokens with no base residue that
+            # are not the stop are standalone N-terminal modifications
+            # (e.g. '+229.163' TMT, '+42.011' acetyl); they carry no
+            # residue and must be SKIPPED, not treated as a terminator.
+            # Breaking on them instead discarded 19.5% of reads outright
+            # (every read whose first token is an N-term mod), which would
+            # have starved ALPS of a fifth of its input.
             seq_chars: List[str] = []
-            keep = 0
-            for t in toks:
+            kept_idx: List[int] = []
+            for pos, t in enumerate(toks):
+                if int(t) == stop_int:
+                    break
                 r = residues[t]
                 if not r:
-                    break
+                    skipped_mod_tokens += 1
+                    continue
                 seq_chars.append(r)
-                keep += 1
+                kept_idx.append(pos)
+            keep = len(seq_chars)
             if keep < args.min_len:
                 dropped["too_short"] += 1
                 continue
@@ -140,7 +152,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 dropped["contains_X"] += 1
                 continue
 
-            c = conf[:keep]
+            c = conf[np.asarray(kept_idx, dtype=int)]
             if args.shuffle_conf:
                 c = c[rng.permutation(len(c))]
             alc = encode_conf(c, args.conf_scale, target)
@@ -178,6 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         reads_in=n_read,
         rows_written=rows,
         dropped=dict(dropped),
+        skipped_mod_tokens=skipped_mod_tokens,
     )
     if args.manifest:
         with open(args.manifest, "w") as fh:
