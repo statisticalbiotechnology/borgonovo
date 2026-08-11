@@ -106,7 +106,7 @@ peptide; `len(conf tokens) == len(peptide)` per row; no trailing comma. A
 ## 5. ALPS grid (375 cells per read set)
 
 `k` in {5,6,7,8,9} x `c` in {10,20,50,100,200} x ALC encoding in the five
-of section 4 x confidence prefilter in {0,50,70,80,90}, run as
+of section 4 x mean-ALC prefilter in {0,50,70} = **375 cells**, run as
 `java -Xmx16g -jar ALPS.jar reads.csv <k> <c>` in a per-cell directory
 (ALPS writes next to its input). Timed-out cells (600 s) are reported as
 timed out, never silently dropped.
@@ -115,9 +115,18 @@ timed out, never silently dropped.
 ties broken toward smaller `k`, then smaller `c`. Applied blind to
 borgonovo's number.
 
+Intensity is held at `one` across the main grid and swept separately over
+{one, meanconf, sumconf} at the selected cell, so the grid stays at 375
+rather than 1125 cells.
+
 Four ALPS rows are reported, not one: best-of-grid, literature default
 (k=7, c=20), worst-of-grid, and union-across-k in {6,7,8} at the best
 remaining cell.
+
+*Amendment 2026-08-11, before any comparison number: the prefilter list
+was corrected from five values to three so that the cell count matches
+the stated 375, and the intensity sweep was moved out of the main grid.
+Tagged `alps-protocol-v1.1`.*
 
 ## 6. Primary metric (`paper/scripts/score_contigs.py`, no borgonovo import)
 
