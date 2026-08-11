@@ -1,0 +1,148 @@
+{
+ "APOA4": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A10.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A11.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A12.npz"
+ ],
+ "APOM": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A5.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B5.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C5.npz"
+ ],
+ "BTD": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E10.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E11.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E12.npz"
+ ],
+ "C4BPB": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G3.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/H3.npz"
+ ],
+ "CLUS": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D2.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E2.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F2.npz"
+ ],
+ "CO8B": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F10.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F11.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F12.npz"
+ ],
+ "CPN2": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G10.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G11.npz"
+ ],
+ "CXCL7": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D3.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E3.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F3.npz"
+ ],
+ "F13B": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E9.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G5.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/H5.npz"
+ ],
+ "FA11": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D10.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D12.npz"
+ ],
+ "FBLN5": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G7.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G9.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/H7.npz"
+ ],
+ "HEP2": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D4.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E4.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F4.npz"
+ ],
+ "HPT": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F9.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G6.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/H6.npz"
+ ],
+ "IC1": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D1.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E1.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F1.npz"
+ ],
+ "ICAM2": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D7.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E7.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F7.npz"
+ ],
+ "IL10": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A4.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B4.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C4.npz"
+ ],
+ "IL6": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A2.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B2.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C2.npz"
+ ],
+ "IPSP": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C10.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C11.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C12.npz"
+ ],
+ "KAIN": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D9.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G4.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/H4.npz"
+ ],
+ "MSLN": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B10.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B11.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B12.npz"
+ ],
+ "NCHL1": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A9.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G1.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/H1.npz"
+ ],
+ "PCSK9": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A3.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B3.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C3.npz"
+ ],
+ "PON1": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A7.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B7.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C7.npz"
+ ],
+ "PRL": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D5.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E5.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F5.npz"
+ ],
+ "Q9UNN8": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D8.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E8.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F8.npz"
+ ],
+ "QSOX1": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/D6.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/E6.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/F6.npz"
+ ],
+ "TETN": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/A1.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B1.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C1.npz"
+ ],
+ "THBG": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B9.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G2.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/H2.npz"
+ ],
+ "THRB": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/B6.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/C6.npz"
+ ],
+ "VASN": [
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/G8.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/H8.npz",
+  "/mnt/sde/users/lukask/data/emil_bench/profiles/H9.npz"
+ ]
+}
