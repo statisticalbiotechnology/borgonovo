@@ -92,6 +92,10 @@ def main():
         render_tracks(
             {name: tracks[name]},
             out,
+            # Without this the bar label falls back to the raw FASTA id
+            # ("trastuzumab_Herceptin_heavy_chain_WHO_RL65_449aa"), which is
+            # far too long for the bar. Matches the naming Figure 3 uses.
+            protein_label="trastuzumab %s" % tag,
             title="",
             legend=False,
             fig_width=11.0,
