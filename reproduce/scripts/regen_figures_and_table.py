@@ -45,9 +45,9 @@ DEF_FIGS = os.path.join(_PAPER, "figures")
 
 ENZ_BY_COL = {1: "krakatoa", 2: "krakatoa", 3: "krakatoa",
               4: "vesuvius", 5: "vesuvius", 6: "vesuvius",
-              7: "AMP", 8: "AMP", 9: "AMP"}
+              7: "HTA3", 8: "HTA3", 9: "HTA3"}
 WELL_RE = re.compile(r"_B([A-H])(\d)")
-ORDER = ["krakatoa", "vesuvius", "AMP"]
+ORDER = ["krakatoa", "vesuvius", "HTA3"]
 
 SIGNAL_PEPTIDES = {"APOA4": (1, 20), "F11": (1, 18),
                    "SERPING1": (1, 22), "INHBC": (1, 18)}

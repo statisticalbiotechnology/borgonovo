@@ -19,7 +19,7 @@ that ``paper/borgonovo.tex`` inputs.
 
 Default subjects:
 
-  APOA4       three HTA proteases (krakatoa/vesuvius/AMP), the workflow the
+  APOA4       three HTA proteases (krakatoa/vesuvius/HTA3), the workflow the
               method is aimed at, and the best-covered protein of the panel
   Herceptin   the pooled nine-protease trastuzumab assembly, the same
               reconstruction Figure 2 plots

@@ -98,7 +98,7 @@ DB_TRACK_COLORS = {True: "#6E8295", False: "#E6E2DA"}
 DEFAULT_GROUP_COLORS = {
     "krakatoa": "#2E86AB",  # blue
     "vesuvius": "#E07A5F",  # terracotta
-    "AMP": "#6A994E",  # green
+    "HTA3": "#6A994E",  # green
 }
 _GROUP_CYCLE = [
     "#2E86AB",

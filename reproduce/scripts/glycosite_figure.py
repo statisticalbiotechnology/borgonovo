@@ -5,7 +5,7 @@ Per annotated N-glycosylation sequon of the four glycoproteins in the
 panel, this shows
 
   * the read depth spanning the sequon from the three **glycosylated**
-    proteases (krakatoa + vesuvius + AMP) versus the krakatoa+PNGaseF
+    proteases (krakatoa + vesuvius + HTA3) versus the krakatoa+PNGaseF
     **deglycosylated** series,
   * the consensus residue called there (``N`` unmodified vs ``D``
     deamidated, i.e. a formerly occupied site), and
@@ -169,7 +169,7 @@ def render(rows, out_path):
     ax.margins(y=0.02)
     handles = [
         Patch(facecolor=BLUE,
-              label="glycosylated (krakatoa+vesuvius+AMP)"),
+              label="glycosylated (krakatoa+vesuvius+HTA3)"),
         Patch(facecolor=MAG, label="deglycosylated (krakatoa+PNGaseF)"),
         Line2D([0], [0], marker="*", color=MAG, markersize=11,
                linestyle="none",
