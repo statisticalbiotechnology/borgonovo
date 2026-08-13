@@ -178,7 +178,7 @@ by ~0.08 purely from indel-misframing.
 
 Full write-up: the `mass_block_accuracy` docstring in `assembly.py` and
 the "Mass-aware accuracy" subsection of `paper/borgonovo.tex`;
-prototype `/tmp/mass_acc.py` on aeserv22a. **Open**: a per-spectrum
+**Open**: a per-spectrum
 (not just per-contig) mass-aware score, and folding it into the pipeline
 accuracy tables as the primary metric.
 
@@ -202,7 +202,7 @@ Wire: `build_assembly(mass_aware=True)` → `_TemplateStore.place` →
 over `--gapped`. Recruit-only (scaffold stays ungapped), mirroring gapped.
 
 **Benchmark** (real 9-protease Herceptin, 65 073 reads, reference used only
-to score; `/tmp/bench_mass.py` on aeserv22a). The three recruit aligners
+to score). The three recruit aligners
 split into precision vs recall:
 
 | recruit | reads placed | mean depth | raw fixed-AA | pruned fixed-AA | pruned mass-AA | pruned LC% | cost |
@@ -216,7 +216,7 @@ split into precision vs recall:
 > gapped row above is the *old* loose DP; the new per-row-banded gapped is
 > tighter (places fewer reads) and far cheaper (no 319 s slice DP), so its
 > recall/depth edge over mass-aware no longer holds. Re-benchmark `--gapped`
-> on aeserv22a if those numbers are needed; mass-aware remains the
+> if those numbers are needed; mass-aware remains the
 > recommended recruit either way.
 
 Mass-aware (the baked-in `MASS_BAND=8`) wins **every identity metric** — it
@@ -268,34 +268,32 @@ flake8 borgonovo/ tests/       # E203 (black slice style) is expected/ignored
 No print statements in source (use the `borgonovo` logger). Line length
 79.
 
-## Running on real data (aeserv22a)
+## Running on real data
 
-The full env (casanovo + torch + GPU) lives on **aeserv22a**; the laptop
-has no `lightning`/`casanovo`, so only the numpy-only assembly tests run
-locally. `profile`/`redecode` need the A6000.
+Stages 1 and 3 (`profile`, `redecode`) need casanovo, torch and a CUDA GPU;
+stage 2 (`assemble`) and all scoring are numpy-only and run on a laptop, so
+the assembly tests pass without casanovo installed.
 
 ```bash
-ssh aeserv22a.scilifelab.se
-source /opt/miniconda3/etc/profile.d/conda.sh && conda activate lcasanovo
-cd /home/lukask/git/borgonovo && pip install -e . --no-deps   # once
-export CUDA_VISIBLE_DEVICES=1                                 # the free A6000
+pip install -e . --no-deps          # once, in an env that has casanovo
+export CUDA_VISIBLE_DEVICES=0
 
-MODEL=/home/lukask/.cache/casanovo/casanovo_v5_0_0_v5_0_0.ckpt
+MODEL=/path/to/casanovo.ckpt
+OUT=/tmp/borg
 # 1. profile (GPU); 2. assemble (CPU, ~20 s for 65k reads); 3. redecode (GPU)
-borgonovo profile  /home/lukask/pxd023419_mzml/Peng2021_Herceptin_tryp.mzML \
-    --model $MODEL --output_dir /tmp/borg --output_root tryp --force_overwrite
-borgonovo assemble /home/lukask/git/lcasanovo/pipeline/results/profiles/pxd023419_raw/Peng2021_Herceptin_*.npz \
-    --output_dir /tmp/borg --output_root Herceptin --closure-ppm 50 \
+borgonovo profile  Herceptin_tryp.mzML \
+    --model $MODEL --output_dir $OUT --output_root tryp --force_overwrite
+borgonovo assemble profiles/Peng2021_Herceptin_*.npz \
+    --output_dir $OUT --output_root Herceptin --closure-ppm 50 \
     --prune-frac 0.4 --force_overwrite
-borgonovo redecode /home/lukask/pxd023419_mzml/Peng2021_Herceptin_tryp.mzML \
-    --consensus /tmp/borg/Herceptin.consensus.npz --model $MODEL \
-    --output_dir /tmp/borg --output_root redec_tryp --alpha 0.5 --force_overwrite
+borgonovo redecode Herceptin_tryp.mzML \
+    --consensus $OUT/Herceptin.consensus.npz --model $MODEL \
+    --output_dir $OUT --output_root redec_tryp --alpha 0.5 --force_overwrite
 ```
 
-Analysis scripts on aeserv22a `/tmp`: `compare_align.py` (ungapped vs
-gapped × raw vs pruned), `mass_acc.py` (banded mass-aware identity),
-`diag_stuck.py` (per-column depth of low-identity templates),
-`score_redecode.py` (α=0 vs α=0.5 AA accuracy).
+`run_all.sh` drives the whole reproduction and takes its data locations from
+`DATA_ROOT`, `SHARE` and `REPRO`; the per-artefact generators in
+`reproduce/scripts/` honour the same variables and each runs standalone.
 
 ## Current state & results (2026-06-08)
 
@@ -310,7 +308,7 @@ Reference-free on trastuzumab/Herceptin (reference used only to score):
   wrong positions, beyond consensus), spread across residue pairs (mostly
   small/low-mass S/G/A/T swaps); Cam-C→A is the single most frequent at
   only ~3% of errors, though Cam-C is the hardest residue (correct 16/39).
-  Not alignment/tokenisation. [`/tmp/confusion.py` on aeserv22a]
+  Not alignment/tokenisation.
 - **Mass-aware recruit** (`--mass-aware`, the local-reanchoring idea moved
   from scoring into placement; see its subsection above): lifts pruned
   fixed-window identity **0.845 → 0.881** and pruned mass-AA 0.934 → 0.944
@@ -324,7 +322,7 @@ Reference-free on trastuzumab/Herceptin (reference used only to score):
   worsened, AA≥0.9 share 13.6→21.6%; 3437/8267 matched a placement. So the
   consensus prior **improves** per-spectrum accuracy where it acts.
 - **Held-out-protease leakage control** (closes the reviewer's caveat;
-  `/tmp/heldout_*.py` on aeserv22a, 2026-06-11): consensus built from the 8
+  2026-06-11): consensus built from the 8
   **non-tryptic** proteases, tryptic reads placed against the *frozen*
   consensus **without voting** (no tryptic spectrum touches the column that
   primes it), then redecoded. The gain **survives and is marginally
