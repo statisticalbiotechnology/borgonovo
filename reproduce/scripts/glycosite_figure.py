@@ -42,11 +42,18 @@ import glob
 import os
 from collections import Counter
 
-DEF_PANEL = "/mnt/sde/users/lukask/data/borg_repro/out_v3ft35/profiles"
+# Data locations. The defaults are the paths the reported numbers were
+# produced from; override them with the environment variables (same names as
+# run_all.sh) to run against your own copy of the deposited data.
+_DATA_ROOT = os.environ.get("DATA_ROOT", "/mnt/sde/users/lukask/data")
+_SHARE = os.environ.get(
+    "SHARE", os.path.join(_DATA_ROOT, "borgonovo_denovo7_share"))
+_REPRO = os.environ.get("REPRO", os.path.join(_DATA_ROOT, "borg_repro"))
+DEF_PANEL = os.environ.get("DEF_PANEL", os.path.join(_REPRO, "out_v3ft35/profiles"))
 DEF_PNGF = (
     "/mnt/sde/users/lukask/data/borg_repro/out_pngasef_v3ft35/profiles"
 )
-DEF_PKG = "/mnt/sde/users/lukask/data/borgonovo_denovo7_share"
+DEF_PKG = os.environ.get("DEF_PKG", _SHARE)
 DEF_MANIFEST = os.path.join(DEF_PKG, "manifest.csv")
 DEF_REFS = os.path.join(DEF_PKG, "references")
 # One level up from scripts/, i.e. reproduce/. The manuscript keeps its

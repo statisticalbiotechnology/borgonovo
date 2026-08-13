@@ -35,6 +35,7 @@ manuscript's operating point.
 from __future__ import annotations
 
 import argparse
+import os
 
 import numpy as np
 
@@ -51,6 +52,13 @@ from borgonovo.panel_score import (
     read_fasta,
 )
 
+# Data locations. The defaults are the paths the reported numbers were
+# produced from; override them with the environment variables (same names as
+# run_all.sh) to run against your own copy of the deposited data.
+_DATA_ROOT = os.environ.get("DATA_ROOT", "/mnt/sde/users/lukask/data")
+_SHARE = os.environ.get(
+    "SHARE", os.path.join(_DATA_ROOT, "borgonovo_denovo7_share"))
+_REPRO = os.environ.get("REPRO", os.path.join(_DATA_ROOT, "borg_repro"))
 DEF_CONSENSUS = (
     "/mnt/sde/users/lukask/data/borg_repro/pa_primary/tras/asm/"
     "Herceptin9.consensus.npz"

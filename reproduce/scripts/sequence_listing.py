@@ -53,6 +53,13 @@ CDRS = {
     "light": [(24, 34, "CDR-L1"), (50, 56, "CDR-L2"), (89, 97, "CDR-L3")],
 }
 
+# Data locations. The defaults are the paths the reported numbers were
+# produced from; override them with the environment variables (same names as
+# run_all.sh) to run against your own copy of the deposited data.
+_DATA_ROOT = os.environ.get("DATA_ROOT", "/mnt/sde/users/lukask/data")
+_SHARE = os.environ.get(
+    "SHARE", os.path.join(_DATA_ROOT, "borgonovo_denovo7_share"))
+_REPRO = os.environ.get("REPRO", os.path.join(_DATA_ROOT, "borg_repro"))
 DEF_REFS = (
     "/mnt/sde/users/lukask/data/borgonovo_denovo7_share/references"
 )

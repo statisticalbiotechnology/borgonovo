@@ -38,8 +38,15 @@ from redecode_table import (  # noqa: E402
     window_identity,
 )
 
-DEF_DIR = "/mnt/sde/users/lukask/data/borg_repro/pa_primary/redecode_all"
-DEF_REFS = "/mnt/sde/users/lukask/data/borgonovo_denovo7_share/references"
+# Data locations. The defaults are the paths the reported numbers were
+# produced from; override them with the environment variables (same names as
+# run_all.sh) to run against your own copy of the deposited data.
+_DATA_ROOT = os.environ.get("DATA_ROOT", "/mnt/sde/users/lukask/data")
+_SHARE = os.environ.get(
+    "SHARE", os.path.join(_DATA_ROOT, "borgonovo_denovo7_share"))
+_REPRO = os.environ.get("REPRO", os.path.join(_DATA_ROOT, "borg_repro"))
+DEF_DIR = os.environ.get("DEF_DIR", os.path.join(_REPRO, "pa_primary/redecode_all"))
+DEF_REFS = os.environ.get("DEF_REFS", os.path.join(_SHARE, "references"))
 
 
 def score_enzyme(directory, enzyme, ext, chains, cache):

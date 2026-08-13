@@ -70,8 +70,15 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from borgonovo.panel_score import _as_int, dedupe_chains, read_fasta
 
-DEF_REDECODE = "/mnt/sde/users/lukask/data/borg_repro/pa_primary/redecode"
-DEF_REFS = "/mnt/sde/users/lukask/data/borgonovo_denovo7_share/references"
+# Data locations. The defaults are the paths the reported numbers were
+# produced from; override them with the environment variables (same names as
+# run_all.sh) to run against your own copy of the deposited data.
+_DATA_ROOT = os.environ.get("DATA_ROOT", "/mnt/sde/users/lukask/data")
+_SHARE = os.environ.get(
+    "SHARE", os.path.join(_DATA_ROOT, "borgonovo_denovo7_share"))
+_REPRO = os.environ.get("REPRO", os.path.join(_DATA_ROOT, "borg_repro"))
+DEF_REDECODE = os.environ.get("DEF_REDECODE", os.path.join(_REPRO, "pa_primary/redecode"))
+DEF_REFS = os.environ.get("DEF_REFS", os.path.join(_SHARE, "references"))
 DEF_PROTEIN = "Herceptin"
 
 ALPHAS = ("0.0", "0.5")
