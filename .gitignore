@@ -52,3 +52,4 @@ venv/
 .DS_Store
 # Claude Code settings are per-developer (machine-specific allow rules)
 .claude/
+paper/cover_letter_nature_methods.pdf
