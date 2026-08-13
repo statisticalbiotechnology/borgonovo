@@ -12,6 +12,15 @@ Vesuvius), where ~23× redundant, overlapping peptides tile the Fab region
 and can be aggregated to correct individual decodes — especially in the
 hypervariable CDRs.
 
+## Manuscript
+
+The manuscript, its figures and the cover letter live in a separate,
+private repository (`borgonovo-manuscript`) and are not part of this
+release. Everything needed to reproduce the reported numbers is here: the
+pre-registered protocols in `reproduce/protocols/`, the full parameter
+grids in `reproduce/results/`, and the analysis and figure generators in
+`reproduce/scripts/`.
+
 ## Method
 
 1. **`borgonovo profile <peaks>`** → `.npz` of per-spectrum first-pass
@@ -58,7 +67,7 @@ each table body ready to paste:
 
 Every data path is a variable with the default it was run at
 (`DATA_ROOT`, `REFS`, `TRAS_PROFILES`, …); override any of them from the
-environment. The per-artefact generators live in `paper/scripts/` and each
+environment. The per-artefact generators live in `reproduce/scripts/` and each
 runs standalone with the same defaults, so a single figure or table can be
 regenerated without the whole pipeline. Assembly, scoring and plotting are **CPU-only and need no
 casanovo or torch** — `borgonovo assemble` degrades gracefully without

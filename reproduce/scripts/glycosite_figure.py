@@ -49,9 +49,11 @@ DEF_PNGF = (
 DEF_PKG = "/mnt/sde/users/lukask/data/borgonovo_denovo7_share"
 DEF_MANIFEST = os.path.join(DEF_PKG, "manifest.csv")
 DEF_REFS = os.path.join(DEF_PKG, "references")
-# the manuscript directory, one level up from paper/scripts/
-_PAPER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEF_FIGS = os.path.join(_PAPER, "figures")
+# One level up from scripts/, i.e. reproduce/. The manuscript keeps its
+# own copy of the figures in the separate manuscript repository; use
+# --figdir to write there instead.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEF_FIGS = os.path.join(_ROOT, "figures")
 
 # Annotated (UniProt) N-glycosylation sequons, 1-based.
 GLYCO = {"PON1": [253, 270, 324], "INHBC": [110, 143, 161],

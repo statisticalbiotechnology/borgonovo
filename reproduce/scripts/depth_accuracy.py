@@ -24,7 +24,7 @@ Unlike the coverage tracks this keeps *all* templates covering a position,
 not just the deepest, because the question here is what a column of a
 given depth is worth.
 
-Writes paper/figures/depth_accuracy.pdf and prints the binned table.
+Writes reproduce/figures/depth_accuracy.pdf and prints the binned table.
 """
 from __future__ import annotations
 
@@ -34,8 +34,10 @@ import sys
 
 import numpy as np
 
-# the manuscript directory, one level up from paper/scripts/
-_PAPER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# One level up from scripts/, i.e. reproduce/. The manuscript keeps its
+# own copy of the figures in the separate manuscript repository; use
+# --figdir to write there instead.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DEF_REFS = "/mnt/sde/users/lukask/data/borgonovo_denovo7_share/references"
 DEF_PANEL = "/mnt/sde/users/lukask/data/borg_repro/pa_primary/panel6/asm"
@@ -43,7 +45,7 @@ DEF_TRAS = (
     "/mnt/sde/users/lukask/data/borg_repro/pa_primary/tras/asm/"
     "Herceptin9.consensus.npz"
 )
-DEF_FIGS = os.path.join(_PAPER, "figures")
+DEF_FIGS = os.path.join(_ROOT, "figures")
 
 PANEL_PROTEINS = ["APOA4", "PON1", "F11", "INHBC", "SERPING1"]
 MIN_IDENTITY = 0.5

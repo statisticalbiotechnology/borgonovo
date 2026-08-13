@@ -1,5 +1,13 @@
 # Pre-registered protocol: ALPS reference-free baseline vs borgonovo
 
+> **Path note (added after tagging, non-substantive).** This protocol and the
+> scripts it names were originally committed under `paper/`; they now live
+> under `reproduce/` so that they can be released publicly while the
+> manuscript itself stays private. Every `paper/scripts/...` and
+> `paper/results/...` path below should be read as `reproduce/scripts/...`
+> and `reproduce/results/...`. Nothing else in this document has been changed
+> since it was tagged, and the tagged revisions remain the authoritative text.
+
 Status: pre-registered. Committed and tagged `alps-protocol-v1` before any
 borgonovo-vs-ALPS comparison number was computed under this protocol.
 Tag hash to be quoted in Methods.

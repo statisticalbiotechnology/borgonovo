@@ -35,9 +35,11 @@ DEF_ASM = (
     "Herceptin9.consensus.npz"
 )
 DEF_REFS = "/mnt/sde/users/lukask/data/borgonovo_denovo7_share/references"
-# the manuscript directory, one level up from paper/scripts/
-_PAPER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEF_FIGS = os.path.join(_PAPER, "figures")
+# One level up from scripts/, i.e. reproduce/. The manuscript keeps its
+# own copy of the figures in the separate manuscript repository; use
+# --figdir to write there instead.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEF_FIGS = os.path.join(_ROOT, "figures")
 
 
 def report(tag, name, track):
