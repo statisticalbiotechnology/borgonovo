@@ -18,13 +18,9 @@ from casanovo.denovo.model_runner import ModelRunner
 
 from .provenance import record as provenance_record
 from .assembly import (
-    assembly_sequences,
-    build_assembly,
+    assemble_profiles,
     build_batch_priors,
     load_assembly,
-    load_profiles,
-    load_protease_map,
-    save_assembly,
 )
 from .decode import (
     decode_profiles,
@@ -282,17 +278,15 @@ class BorgonovoRunner(ModelRunner):
         templates while still letting them recruit and vote.
         ``scaffold_rank``/``protease_map`` (a CSV/TSV path) mirror
         ``--scaffold-rank``/``--protease-map``."""
-        paths = list(profile_paths)
-        reads, meta = load_profiles(paths, max_charge=max_charge)
-        logger.info(
-            "Assembling %d reads from %d profile file(s)",
-            len(reads),
-            len(paths),
-        )
-        assembly = build_assembly(
-            reads,
-            meta,
-            closure_ppm=closure_ppm if (closure_ppm or 0) > 0 else None,
+        assemble_profiles(
+            profile_paths,
+            consensus_path,
+            fasta_path,
+            max_charge=max_charge,
+            closure_ppm=closure_ppm,
+            prune_frac=prune_frac,
+            min_depth_abs=min_depth_abs,
+            protease_map=protease_map,
             gapped=gapped,
             mass_aware=mass_aware,
             trust_max_length=trust_max_length,
@@ -300,34 +294,7 @@ class BorgonovoRunner(ModelRunner):
             trust_max_charge=trust_max_charge,
             trust_scaffold=trust_scaffold,
             scaffold_rank=scaffold_rank,
-            protease_map=(
-                load_protease_map(protease_map) if protease_map else None
-            ),
         )
-        save_assembly(assembly, consensus_path)
-        logger.info(
-            "Wrote consensus assembly (%d templates) to %s",
-            assembly.n_templates,
-            consensus_path,
-        )
-        if fasta_path is not None:
-            seqs = assembly_sequences(
-                assembly,
-                min_depth_frac=prune_frac,
-                min_depth_abs=min_depth_abs,
-            )
-            with open(fasta_path, "w") as fh:
-                for k, (seq, conf) in enumerate(seqs):
-                    mean_conf = float(np.mean(conf)) if conf.size else 0.0
-                    fh.write(
-                        f">consensus_{k} len={len(seq)} "
-                        f"mean_conf={mean_conf:.4f}\n"
-                    )
-                    for j in range(0, len(seq), 60):
-                        fh.write(seq[j : j + 60] + "\n")
-            logger.info(
-                "Wrote %d consensus contig(s) to %s", len(seqs), fasta_path
-            )
 
     # -- stage 3: second-pass prior-biased re-decoding ----------------------
 

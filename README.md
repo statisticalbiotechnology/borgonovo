@@ -85,7 +85,10 @@ per-spectrum TSVs.
 
 | module | role |
 |---|---|
-| `borgonovo/assembly.py` | template-bootstrap assembler + `mass_block_accuracy` scorer. **Standalone — numpy only**, no casanovo import. |
+| `borgonovo/assembly.py` | template-bootstrap assembler (`build_assembly`, `assemble_profiles`); re-exports the three modules below. **Standalone — numpy only**, no casanovo. |
+| `borgonovo/alignment.py` | read-to-template aligners + the `mass_block_accuracy` scorer. |
+| `borgonovo/profiles.py` | `Read`/`Assembly`, profile and assembly file I/O, consensus read-out. |
+| `borgonovo/scaffold.py` | scaffold read selection: mass closure and cross-protease support. |
 | `borgonovo/decode.py` | `decode_profiles` / `decode_with_priors` — free functions over a casanovo `Spec2Pep` model. |
 | `borgonovo/runner.py` | `BorgonovoRunner(casanovo ModelRunner)` — `profile` / `assemble` / `redecode` stages. |
 | `borgonovo/cli.py` | `borgonovo` CLI (reuses casanovo's shared options + model setup). |
