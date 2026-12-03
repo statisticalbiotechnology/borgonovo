@@ -39,7 +39,7 @@ TIMEOUT = 3600
 
 
 def run_cell(spec):
-    (npzs, prune, aligner, cell_dir, reference, tag) = spec
+    (npzs, prune, aligner, cell_dir, reference, tag, extra) = spec
     from score_contigs import read_fasta, score
 
     os.makedirs(cell_dir, exist_ok=True)
@@ -52,6 +52,7 @@ def run_cell(spec):
                "--max-charge", "4", "-d", cell_dir, "-o", root, "-f"]
         if aligner == "mass-aware":
             cmd.append("--mass-aware")
+        cmd += extra
         try:
             with open(os.path.join(cell_dir, "assemble.log"), "w") as lg:
                 subprocess.run(cmd, stdout=lg, stderr=lg,
@@ -81,9 +82,16 @@ def main() -> int:
     ap.add_argument("--profiles", nargs="+", default=None,
                     help="explicit profile .npz list (overrides "
                          "--profile-dir/protease naming)")
+    ap.add_argument("--scaffold-rank", default=None,
+                    choices=["cross-protease", "confidence"],
+                    help="passed to `borgonovo assemble`; give "
+                         "'confidence' for a single-protease tag whose "
+                         "runs are not named by protease")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
+    extra = (["--scaffold-rank", args.scaffold_rank]
+             if args.scaffold_rank else [])
 
     W = args.workdir
     sub_root = os.path.join(W, "subsets")
@@ -125,7 +133,7 @@ def main() -> int:
         cell = f"{args.tag}_pre{pre}_prune{prune}_{aligner}"
         cell_dir = os.path.join(W, "borg_sweep", cell)
         jobs.append(((subsets[pre], prune, aligner, cell_dir,
-                      args.reference, args.tag),
+                      args.reference, args.tag, extra),
                      dict(tag=args.tag, prefilter=pre, prune_frac=prune,
                           aligner=aligner, cell=cell)))
     print(f"running {len(jobs)} borgonovo cells, {args.jobs} workers",

@@ -93,9 +93,18 @@ def panel_profiles(prot, manifest, panel_dir):
 
 def collect_rows(manifest, panel_dir, pngf_dir, refs_dir):
     """(protein, site, gly_depth, pngf_depth, residue, status) per sequon."""
-    from borgonovo.assembly import build_assembly, load_profiles
+    from borgonovo.assembly import (
+        build_assembly,
+        load_profiles,
+        load_protease_map,
+    )
     from borgonovo.plotting import coverage_tracks, read_fasta
 
+    # Scaffold reads are ranked by cross-protease support, so every run
+    # needs its protease: the panel runs from the manifest, and the
+    # deglycosylated series is krakatoa (it must not count as a further
+    # protease backing the krakatoa reads it largely repeats).
+    proteases = load_protease_map(manifest)
     rows = []
     for p, sites in GLYCO.items():
         g3 = panel_profiles(p, manifest, panel_dir)
@@ -106,8 +115,12 @@ def collect_rows(manifest, panel_dir, pngf_dir, refs_dir):
         print(f"{p}: {len(g3)} glycosylated runs + {len(png)} PNGaseF "
               "runs", flush=True)
         # coverage with glycosylated proteases only, and with PNGaseF added
-        ag = build_assembly(*load_profiles(g3, **LOAD))
-        ai = build_assembly(*load_profiles(g3 + png, **LOAD))
+        pmap = dict(proteases)
+        pmap.update(
+            {os.path.basename(q)[: -len(".npz")]: "krakatoa" for q in png})
+        ag = build_assembly(*load_profiles(g3, **LOAD), protease_map=pmap)
+        ai = build_assembly(*load_profiles(g3 + png, **LOAD),
+                            protease_map=pmap)
         tg = coverage_tracks(ag, ref).get(name)
         ti = coverage_tracks(ai, ref, group_of=grp).get(name)
         for s in sites:
