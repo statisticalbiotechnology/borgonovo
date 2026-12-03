@@ -46,6 +46,8 @@ PANEL_PROFILES="${PANEL_PROFILES:-$REPRO/out_v3ft35/profiles}"
 CRUX="${CRUX:-$REPRO/crux_varcys}"
 # per-spectrum redecode output (stage 5; deposited)
 REDECODE_DIR="${REDECODE_DIR:-$REPRO/pa_primary/redecode}"
+# krakatoa+PNGaseF runs, for Figure 3 (one profile per run)
+PNGASEF_PROFILES="${PNGASEF_PROFILES:-$REPRO/out_pngasef_v3ft35/profiles}"
 
 # where assemblies and logs land; figures default to reproduce/figures
 OUT="${OUT:-$REPO/reproduction}"
@@ -73,7 +75,8 @@ Stages:
              the six-protein panel, from the deposited profiles
   figures    Figure 2 (coverage_hc/lc), Figure 4 (cov_* panel),
              Figure 3 (glycosite_recovery)
-  tables     Table tab:assembly, tab:panel, tab:redecode, and the
+  tables     Table tab:accuracy (a) and (b), the redecode table in
+             Figure 5 (fig:depth), the SI sequence listings, and the
              Discussion's uncovered-tail statistic
   paper      pdflatex + bibtex + pdflatex x2
 
@@ -94,10 +97,10 @@ figures   reproduce/figures/coverage_{hc,lc}.pdf    reproduce/scripts/tras_track
 figures   reproduce/figures/cov_*.pdf               reproduce/scripts/regen_figures_and_table.py
 figures   reproduce/figures/glycosite_recovery.pdf  reproduce/scripts/glycosite_figure.py
 figures   reproduce/figures/depth_accuracy.pdf     reproduce/scripts/depth_accuracy.py
-tables    tab:panel + uncovered-tail stat       reproduce/scripts/regen_figures_and_table.py
-tables    tab:assembly                          reproduce/scripts/assembly_table.py
-tables    tab:redecode                          reproduce/scripts/redecode_table.py
-tables    reproduce/si_sequences.tex (SI listings)  reproduce/scripts/sequence_listing.py
+tables    tab:accuracy (b) + uncovered-tail stat  reproduce/scripts/regen_figures_and_table.py
+tables    tab:accuracy (a)                      reproduce/scripts/assembly_table.py
+tables    redecode table in fig:depth           reproduce/scripts/redecode_table.py
+tables    <out>/si_sequences.tex (SI listings)  reproduce/scripts/sequence_listing.py
 paper     paper/borgonovo.pdf                   pdflatex/bibtex
 
 Figure 1 (fig:pipeline) is drawn inline with TikZ and has no data behind it.
@@ -180,7 +183,7 @@ stage_figures () {
         --refs "$REFS" --figdir "$FIGDIR" \
         2>&1 | tee "$LOGS/fig_coverage.log"
 
-    echo "-- Figure 4 + Table tab:panel: six-protein panel"
+    echo "-- Figure 4 + Table tab:accuracy (b): six-protein panel"
     python "$REPO/reproduce/scripts/regen_figures_and_table.py" "$ASM_PANEL" \
         --crux "$CRUX" --refs "$REFS" --figdir "$FIGDIR" \
         2>&1 | tee "$LOGS/panel.log"
@@ -193,7 +196,11 @@ stage_figures () {
         2>&1 | tee "$LOGS/fig_depth_accuracy.log" | tail -3
 
     echo "-- Figure 3: N-glycosite recovery (rebuilds its own assemblies)"
+    need "$PNGASEF_PROFILES"
     python "$REPO/reproduce/scripts/glycosite_figure.py" --figdir "$FIGDIR" \
+        --panel-profiles "$PANEL_PROFILES" \
+        --pngasef-profiles "$PNGASEF_PROFILES" \
+        --manifest "$MANIFEST" --refs "$REFS" \
         2>&1 | tee "$LOGS/glyco.log"
 }
 
@@ -202,12 +209,12 @@ stage_tables () {
     need "$ASM_TRAS/Herceptin9.consensus.npz"
     mkdir -p "$LOGS"
 
-    echo "-- tab:panel and the uncovered-tail statistic"
+    echo "-- tab:accuracy (b) and the uncovered-tail statistic"
     python "$REPO/reproduce/scripts/regen_figures_and_table.py" "$ASM_PANEL" \
         --crux "$CRUX" --refs "$REFS" --table-only \
         2>&1 | tee "$LOGS/tab_panel.log"
 
-    echo "-- tab:assembly (default recruit, then --mass-aware)"
+    echo "-- tab:accuracy (a) (default recruit, then --mass-aware)"
     consensi=("$ASM_TRAS/Herceptin9.consensus.npz")
     [ -e "$ASM_TRAS/Herceptin9_ma.consensus.npz" ] &&
         consensi+=("$ASM_TRAS/Herceptin9_ma.consensus.npz")
@@ -218,10 +225,11 @@ stage_tables () {
     echo "-- SI: full reference-vs-reconstruction sequence listings"
     python "$REPO/reproduce/scripts/sequence_listing.py" \
         --refs "$REFS" --panel-asm "$ASM_PANEL" \
-        --tras-consensus "$ASM_TRAS/Herceptin9.consensus.npz" --tex \
+        --tras-consensus "$ASM_TRAS/Herceptin9.consensus.npz" \
+        --tex "$OUT/si_sequences.tex" \
         2>&1 | tee "$LOGS/si_sequences.log" | tail -2
 
-    echo "-- tab:redecode (from the deposited per-spectrum TSVs)"
+    echo "-- redecode table in fig:depth (from the deposited per-spectrum TSVs)"
     if [ -d "$REDECODE_DIR" ]; then
         python "$REPO/reproduce/scripts/redecode_table.py" \
             --redecode-dir "$REDECODE_DIR" --refs "$REFS" \
