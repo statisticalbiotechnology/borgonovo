@@ -68,8 +68,12 @@ def run_one(spec):
                             check=True, stdout=subprocess.DEVNULL)
                     new.append(dst)
                 src = new
+            # One protease (krakatoa): there is no second digest to
+            # cross-check scaffold reads against, so they are ranked by
+            # confidence. Said explicitly because these runs are named by
+            # well, which the default would misread as one protease each.
             cmd = ["borgonovo", "assemble", *src,
-                   "--closure-ppm", "50",
+                   "--closure-ppm", "50", "--scaffold-rank", "confidence",
                    "--prune-frac", str(cfg.get("prune_frac", 0.4)),
                    "-d", cell_dir, "-o", root, "-f"]
             if cfg.get("aligner") == "mass-aware":

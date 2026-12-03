@@ -40,15 +40,24 @@ the hypervariable CDRs. No target reference sequence is used.
    oracle): aligning noisy reads to a *clean* template + per-column voting
    recovers ~95% accuracy, so the template is bootstrapped:
    - **scaffold**: grow consensus templates progressively from the
-     cleanest reads (mass-closure survivors, top-K by confidence),
-     k-mer-prefiltered;
+     cleanest reads (mass-closure survivors, top-K by cross-protease
+     6-mer support, ties by confidence), k-mer-prefiltered;
    - **recruit**: align ALL reads to the fixed clean scaffold and
      confidence-vote into existing columns only (no end-extension, so
      junk cannot balloon a template), iterating additively;
    - each column's summed full-vocab softmax is both the consensus
      (argmax) and a directly-blendable decoding prior (normalised).
    Mass closure only *selects* the clean scaffold reads; it never
-   assembles.
+   assembles. Among the survivors, `--scaffold-rank cross-protease`
+   (default) picks the top-K by the fraction of a read's 6-mers that a
+   *different* protease also decoded; `confidence` is the pre-ranking
+   behaviour. Proteases come from `--protease-map` (CSV/TSV, the data
+   manifest works) or the peak-file name suffix; one protease falls back
+   to confidence. The ranking only *selects* the scaffold reads — they
+   are still placed most-confident first (placing in support order was
+   worse on the panel). Nine-protease trastuzumab: F1 0.938 → 0.964;
+   cost: sequence only one protease reaches (F11 N126 after PNGase F)
+   can drop out of the scaffold.
 
 3. **Second-pass decoding** — two readouts:
    - `assembly_sequences` → the per-template consensus contigs, emitted
@@ -67,7 +76,10 @@ driven by a pluggable **backend** (default casanovo).
 
 | module | role |
 |---|---|
-| `borgonovo/assembly.py` | template-bootstrap assembler + `mass_block_accuracy` scorer + `mass_align` isobaric-aware recruit aligner. **Standalone, numpy-only**, no casanovo import (so its 18 tests run without casanovo). |
+| `borgonovo/assembly.py` | template store, `build_assembly`, and `assemble_profiles` (profiles in → consensus `.npz` + bestpath FASTA; all of `borgonovo assemble`). Re-exports everything in the three modules below, so `from borgonovo.assembly import …` still works for every former name. |
+| `borgonovo/alignment.py` | aligners (`best_align`, `mass_align`, `gapped_align` alias, the numba-jitted `_mass_align_fill`) + the `mass_block_accuracy` scorer. |
+| `borgonovo/profiles.py` | `Read`, `Assembly`, `load_profiles`, `save_assembly`/`load_assembly`, `assembly_sequences`, `write_contigs_fasta`, `build_batch_priors`. |
+| `borgonovo/scaffold.py` | scaffold read selection: `filter_by_closure`, `cross_protease_support`, `infer_protease`, `load_protease_map`. |
 | `borgonovo/decode.py` | `decode_profiles` / `decode_with_priors` — free functions over a casanovo `Spec2Pep` model (public attributes only). |
 | `borgonovo/runner.py` | `BorgonovoRunner(casanovo ModelRunner)` — `profile` / `assemble` (staticmethod, backend-free) / `redecode`; `from_cli` is the casanovo backend entry point. |
 | `borgonovo/backends.py` | backend registry + `resolve_backend` (`--backend` name or `module:Class`). |
@@ -76,7 +88,7 @@ driven by a pluggable **backend** (default casanovo).
 | `borgonovo/panel_score.py` | per-contig scoring of the known-protein panel (`borgonovo-score-panel`) — **the scorer behind the manuscript's Table 1**: assigns each contig to its best-matching reference, then reports coverage + fixed/fair/mass identity over the contigs clearing the 0.5 assignment floor (so host-cell background and well carry-over neither inflate nor penalise a protein). **Standalone** — numpy + the numpy-only `mass_block_accuracy`, no casanovo. Was `/tmp/panel_fairmass.py`; verified to reproduce the published table exactly. |
 | `pipeline/main.nf` | Nextflow comparison harness (baseline casanovo vs borgonovo redecode/bestpath; reports fixed-window, gapped-AA, and mass accuracy). |
 
-### Key data structures (`assembly.py`)
+### Key data structures (importable from `borgonovo.assembly`)
 
 - `Read` — one spectrum's N→C profile (`profile` (L,vocab), `cum_mass`,
   `precursor_mass`, `src`, `charge`).

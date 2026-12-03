@@ -9,8 +9,11 @@ from borgonovo.assembly import (
     assembly_sequences,
     best_align,
     build_assembly,
+    cross_protease_support,
     filter_by_closure,
+    infer_protease,
     load_assembly,
+    load_protease_map,
     save_assembly,
 )
 
@@ -606,3 +609,77 @@ def test_build_batch_priors_maps_placements_to_columns():
     assert n_f == 2
     np.testing.assert_array_equal(priors_f[0](0), [0, 2])  # c0=2 + step 0
     np.testing.assert_array_equal(priors_f[0](2), [0, 4])  # c0=2 + step 2
+
+
+# ---- scaffold ranking by cross-protease support -----------------------------
+
+
+def test_cross_protease_support_counts_other_proteases_only():
+    """A k-mer backs a read only if a *different* protease decoded it too;
+    repeats within the read's own protease do not count."""
+    a = np.array([CH2I[c] for c in "ACDEFGHK"])
+    b = np.array([CH2I[c] for c in "ACDEFGHK"])
+    c = np.array([CH2I[c] for c in "LMKHFGED"])
+    same = cross_protease_support([a, b, c], ["tryp", "tryp", "tryp"])
+    assert same.tolist() == [0.0, 0.0, 0.0]
+    mixed = cross_protease_support([a, b, c], ["tryp", "chymo", "tryp"])
+    assert mixed.tolist() == [1.0, 1.0, 0.0]
+    short = cross_protease_support([a[:4], b], ["tryp", "chymo"])
+    assert short.tolist() == [0.0, 0.0]
+
+
+def test_infer_protease_and_map(tmp_path):
+    assert infer_protease("Peng2021_Herceptin_aLP.mzML::17") == "aLP"
+    assert infer_protease("/data/x/sample_tryp.mzML") == "tryp"
+    p = tmp_path / "manifest.csv"
+    p.write_text(
+        "file,protein,protease\n"
+        "mzml/run_BA1.mzML,PON1,krakatoa\n"
+        "mzml/run_BA4.mzML,PON1,vesuvius\n"
+    )
+    assert load_protease_map(str(p)) == {
+        "run_BA1": "krakatoa",
+        "run_BA4": "vesuvius",
+    }
+    q = tmp_path / "map.tsv"
+    q.write_text("run_BA1.npz\tkrakatoa\n")
+    assert load_protease_map(str(q)) == {"run_BA1": "krakatoa"}
+
+
+def _scaffold_choice(scaffold_rank, protease_map=None):
+    """Truth tiled by two proteases, plus confident junk seen by one only.
+    With room for two scaffold reads, which sequence founds the template?"""
+    junk = "MLKHGFEDCAMK"
+    reads = [
+        _make_read(TRUTH[0:12], conf=0.80, src="s_tryp.mzML::1"),
+        _make_read(TRUTH[0:12], conf=0.80, src="s_chymo.mzML::1"),
+        _make_read(junk, conf=0.99, src="s_tryp.mzML::2"),
+        _make_read(junk, conf=0.99, src="s_tryp.mzML::3"),
+    ]
+    asm = build_assembly(
+        reads,
+        _meta(),
+        scaffold_topk=2,
+        min_template_reads=2,
+        iters=0,
+        scaffold_rank=scaffold_rank,
+        protease_map=protease_map,
+    )
+    return [s for s, _ in assembly_sequences(asm)]
+
+
+def test_scaffold_rank_prefers_cross_protease_support():
+    assert _scaffold_choice("confidence") == ["MLKHGFEDCAMK"]
+    assert _scaffold_choice("cross-protease") == [TRUTH[0:12]]
+
+
+def test_scaffold_rank_falls_back_with_one_protease():
+    one = {"s_tryp": "tryp", "s_chymo": "tryp"}
+    assert _scaffold_choice("cross-protease", one) == ["MLKHGFEDCAMK"]
+
+
+def test_scaffold_rank_rejects_incomplete_map_and_bad_rank():
+    with pytest.raises(ValueError, match="no entry"):
+        _scaffold_choice("cross-protease", {"s_tryp": "tryp"})
+    with pytest.raises(ValueError, match="scaffold_rank"):
+        _scaffold_choice("support")

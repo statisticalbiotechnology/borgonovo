@@ -268,7 +268,8 @@ def profile(
     )
     start_time = time.time()
     utils.log_system_info()
-    utils.check_dir_file_exists(output_path, f"{output_root_name}.npz")
+    if not force_overwrite:
+        utils.check_dir_file_exists(output_path, f"{output_root_name}.npz")
     backend = _selected_backend(ctx, backend)
     runner_cls = resolve_backend(backend)
     with runner_cls.from_cli(
@@ -434,6 +435,29 @@ def profile(
     help="Placement identity floor for untrusted reads (default: same).",
 )
 @click.option(
+    "--scaffold-rank",
+    type=click.Choice(["cross-protease", "confidence"]),
+    default="cross-protease",
+    show_default=True,
+    help=(
+        "How the mass-closure survivors are ranked for the scaffold: by "
+        "the fraction of a read's 6-mers also decoded from a different "
+        "protease (ties by confidence), or by model confidence alone. "
+        "Falls back to confidence when the input is a single protease."
+    ),
+)
+@click.option(
+    "--protease-map",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help=(
+        "CSV/TSV assigning each run to its protease (columns 'file' and "
+        "'protease', or the first two columns), for --scaffold-rank "
+        "cross-protease. Without it the protease is whatever follows the "
+        "last underscore of the peak file name (sample_trypsin.mzML)."
+    ),
+)
+@click.option(
     "--prune-weighted-depth/--prune-raw-depth",
     default=False,
     show_default=True,
@@ -469,6 +493,8 @@ def assemble(
     trust_tau: float,
     trust_scaffold: str,
     trust_recruit_thresh: Optional[float],
+    scaffold_rank: str,
+    protease_map: Optional[str],
     prune_weighted_depth: bool,
     neutralize_precursor_mass: bool,
 ) -> None:
@@ -486,45 +512,32 @@ def assemble(
     utils.log_system_info()
     consensus_path = output_path / f"{output_root_name}.consensus.npz"
     bestpath_path = output_path / f"{output_root_name}.bestpath.fasta"
-    utils.check_dir_file_exists(
-        output_path, f"{output_root_name}.consensus.npz"
-    )
-    utils.check_dir_file_exists(
-        output_path, f"{output_root_name}.bestpath.fasta"
-    )
+    if not force_overwrite:
+        utils.check_dir_file_exists(
+            output_path,
+            [
+                f"{output_root_name}.consensus.npz",
+                f"{output_root_name}.bestpath.fasta",
+            ],
+        )
 
     logger.info("Assembling from:")
     for p in profile_path:
         logger.info("  %s", p)
 
-    import numpy as np
-    from .assembly import (
-        assembly_sequences,
-        build_assembly,
-        load_profiles,
-        save_assembly,
-    )
+    from .assembly import assemble_profiles
 
-    paths = list(profile_path)
-    reads, meta = load_profiles(
-        paths,
+    assemble_profiles(
+        profile_path,
+        consensus_path,
+        bestpath_path,
         max_charge=max_charge,
-        neutralize_precursor_mass=neutralize_precursor_mass,
         min_charge=min_charge,
-    )
-    if max_charge is not None:
-        logger.info("Applied effective profile charge cap <= %d", max_charge)
-    if min_charge is not None:
-        logger.info("Applied effective profile charge floor >= %d", min_charge)
-    if neutralize_precursor_mass:
-        logger.info("Recomputed neutral precursor masses from m/z and charge")
-    logger.info(
-        "Assembling %d reads from %d profile file(s)", len(reads), len(paths)
-    )
-    assembly = build_assembly(
-        reads,
-        meta,
-        closure_ppm=closure_ppm if closure_ppm > 0 else None,
+        neutralize_precursor_mass=neutralize_precursor_mass,
+        closure_ppm=closure_ppm,
+        prune_frac=prune_frac,
+        prune_weighted_depth=prune_weighted_depth,
+        protease_map=protease_map,
         gapped=gapped,
         mass_aware=mass_aware,
         trust_max_charge=trust_max_charge,
@@ -535,27 +548,8 @@ def assemble(
         trust_tau=trust_tau,
         trust_scaffold=trust_scaffold,
         t_recruit_untrusted=trust_recruit_thresh,
+        scaffold_rank=scaffold_rank,
     )
-    save_assembly(assembly, str(consensus_path))
-    logger.info(
-        "Wrote consensus assembly (%d templates) to %s",
-        assembly.n_templates,
-        consensus_path,
-    )
-    seqs = assembly_sequences(
-        assembly,
-        min_depth_frac=prune_frac,
-        weighted_depth=prune_weighted_depth,
-    )
-    with open(bestpath_path, "w") as fh:
-        for k, (seq, conf) in enumerate(seqs):
-            mean_conf = float(np.mean(conf)) if conf.size else 0.0
-            fh.write(
-                f">consensus_{k} len={len(seq)} mean_conf={mean_conf:.4f}\n"
-            )
-            for j in range(0, len(seq), 60):
-                fh.write(seq[j : j + 60] + "\n")
-    logger.info("Wrote %d consensus contig(s) to %s", len(seqs), bestpath_path)
     logger.info("Assembly done in %.1f s", time.time() - start_time)
 
 
@@ -614,7 +608,8 @@ def redecode(
     )
     start_time = time.time()
     utils.log_system_info()
-    utils.check_dir_file_exists(output_path, f"{output_root_name}.mztab")
+    if not force_overwrite:
+        utils.check_dir_file_exists(output_path, f"{output_root_name}.mztab")
     backend = _selected_backend(ctx, backend)
     runner_cls = resolve_backend(backend)
     with runner_cls.from_cli(
@@ -719,8 +714,14 @@ def redecode_profiles(
     utils.log_system_info()
     model_npz = output_path / f"{output_root_name}.model.npz"
     blended_npz = output_path / f"{output_root_name}.blended.npz"
-    utils.check_dir_file_exists(output_path, f"{output_root_name}.model.npz")
-    utils.check_dir_file_exists(output_path, f"{output_root_name}.blended.npz")
+    if not force_overwrite:
+        utils.check_dir_file_exists(
+            output_path, f"{output_root_name}.model.npz"
+        )
+    if not force_overwrite:
+        utils.check_dir_file_exists(
+            output_path, f"{output_root_name}.blended.npz"
+        )
     backend = _selected_backend(ctx, backend)
     runner_cls = resolve_backend(backend)
     with runner_cls.from_cli(
