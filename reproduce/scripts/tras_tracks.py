@@ -49,6 +49,20 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEF_FIGS = os.path.join(_ROOT, "figures")
 
 
+# file-name suffix -> (legend name, pile-up colour), bottom row first
+DIGESTS = {
+    "tryp": ("trypsin", "#1B2A6B"),
+    "lysC": ("LysC", "#1F8A70"),
+    "lysN": ("LysN", "#B8A12E"),
+    "gluC": ("GluC", "#8E2A6E"),
+    "aspN": ("AspN", "#2A5C3A"),
+    "chymo": ("chymotrypsin", "#3D9A3D"),
+    "elastase": ("elastase", "#7A4E1D"),
+    "thermolysin": ("thermolysin", "#B03FA8"),
+    "aLP": ("aLP", "#555555"),
+}
+
+
 def report(tag, name, track):
     """Print the Figure 2 caption statistics for one chain."""
     from borgonovo.plotting import CORRECT, INCORRECT
@@ -82,14 +96,16 @@ def main():
     ap.add_argument("--out-prefix", default="coverage")
     a = ap.parse_args()
 
-    from borgonovo.assembly import load_assembly
+    from borgonovo.assembly import infer_protease, load_assembly
     from borgonovo.plotting import coverage_tracks, read_fasta, render_tracks
 
     os.makedirs(a.figdir, exist_ok=True)
     asm = load_assembly(a.consensus)
     refs = read_fasta(os.path.join(a.refs, "Herceptin.fasta"))
-    # coverage_tracks collapses the duplicate heavy chain itself.
-    tracks = coverage_tracks(asm, refs)
+    # coverage_tracks collapses the duplicate heavy chain itself. Reads are
+    # piled up per digest; the runs are named ..._<protease>.
+    tracks = coverage_tracks(
+        asm, refs, group_of=lambda src: DIGESTS[infer_protease(src)][0])
     if not tracks:
         raise SystemExit("no coverage tracks for %s" % a.consensus)
 
@@ -106,10 +122,12 @@ def main():
             # far too long for the bar. Matches the naming Figure 3 uses.
             protein_label="trastuzumab %s" % tag,
             title="",
-            legend=False,
-            fig_width=11.0,
-            max_rows=4,
-            row_inch=0.030,
+            legend=(tag == "HC"),
+            fig_width=7.5,
+            max_rows=3,
+            row_inch=0.055,
+            group_order=[name_ for name_, _ in DIGESTS.values()],
+            group_colors=dict(DIGESTS.values()),
         )
         report(tag, name, tracks[name])
         print("     wrote %s" % out)
