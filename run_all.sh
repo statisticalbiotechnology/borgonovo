@@ -147,6 +147,8 @@ stage_assemble () {
     need "$MANIFEST"
     mkdir -p "$ASM_TRAS" "$ASM_PANEL" "$LOGS"
 
+    # Trastuzumab runs end in their protease (..._tryp.npz), which is
+    # where the scaffold ranking reads it from when no map is given.
     echo "-- nine-protease trastuzumab (ungapped recruit, the default)"
     borgonovo assemble "$TRAS_PROFILES"/Peng2021_Herceptin_*.npz \
         --closure-ppm "$CLOSURE_PPM" --prune-frac "$PRUNE_FRAC" \
@@ -164,9 +166,11 @@ stage_assemble () {
         mapfile -t profs < <(panel_profiles "$prot")
         [ "${#profs[@]}" -gt 0 ] || { echo "   no profiles, skipping" >&2
                                       continue; }
+        # The panel runs are named by plate well, not protease, so the
+        # scaffold ranking takes each run's protease from the manifest.
         borgonovo assemble "${profs[@]}" \
             --closure-ppm "$CLOSURE_PPM" --prune-frac "$PRUNE_FRAC" \
-            --max-charge "$MAX_CHARGE" \
+            --max-charge "$MAX_CHARGE" --protease-map "$MANIFEST" \
             -d "$ASM_PANEL" -o "$prot" -f 2>&1 | tail -2
     done
 }

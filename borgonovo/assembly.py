@@ -16,12 +16,12 @@ What works is the observation that aligning ~40%-accurate reads to a
 alignment and voting per column recovers ~95% accuracy. The only thing
 missing reference-free is the clean template, so we bootstrap it:
 
-* **Scaffold** — take the cleanest reads (mass-closure survivors, top-K
-  by mean confidence) and grow consensus *templates* progressively: each
-  read is aligned (ungapped, substitution-tolerant, sliding) to the
-  existing templates via a k-mer candidate prefilter; a good match votes
-  in, otherwise it seeds a new template. After a few reads vote, a
-  template's consensus is cleaner than any single read, so subsequent
+* **Scaffold** — take the cleanest reads (mass-closure survivors, top-K by
+  cross-protease k-mer support, then mean confidence) and grow consensus
+  *templates* progressively: each read is aligned (ungapped, substitution-
+  tolerant, sliding) to the existing templates via a k-mer candidate prefilter;
+  a good match votes in, otherwise it seeds a new template. After a few reads
+  vote, a template's consensus is cleaner than any single read, so subsequent
   recruitment is 1x-noise rather than read-to-read 2x-noise.
 * **Recruit** — align *all* reads to the fixed clean scaffold and
   confidence-vote into existing columns only (no end-extension, so junk
@@ -49,10 +49,20 @@ consensus doubles as a directly-blendable prior distribution.
 
 from __future__ import annotations
 
+import csv
 import logging
+import os
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import (
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -94,10 +104,15 @@ DEFAULT_CLOSURE_PPM = 50.0
 # (water ~18 plus adduct/charge-carrier headroom). A read with a terminal
 # modification outside this range is excluded from the densest-bin estimate.
 CLOSURE_OFFSET_WINDOW = (-5.0, 60.0)
-# Cleanest reads (by mean top-token probability) used to build the
-# scaffold. A few thousand is plenty to lay down every framework region
-# at depth; the rest are recruited afterwards.
+# Cleanest reads (closure survivors, ranked per ``scaffold_rank``) used to
+# build the scaffold. A few thousand is plenty to lay down every framework
+# region at depth; the rest are recruited afterwards.
 SCAFFOLD_TOPK = 4000
+# k-mer length (base residues) for the cross-protease support that ranks
+# the scaffold candidates. Longer than KMER: a 6-mer shared by chance
+# between unrelated reads is rare, a 5-mer less so.
+SUPPORT_KMER = 6
+SCAFFOLD_RANKS = ("cross-protease", "confidence")
 # Minimum aligned identity to add a read to a template.
 T_SCAFFOLD = 0.5  # while growing the scaffold (read-vs-young-template)
 T_RECRUIT = 0.5  # while recruiting against the clean fixed scaffold
@@ -495,6 +510,90 @@ def _read_confidence(read: Read) -> float:
     if read.profile.shape[0] == 0:
         return 0.0
     return float(read.profile.max(axis=1).sum())
+
+
+def _peak_stem(src: str) -> str:
+    """``peak_file::scan_id`` (or a bare file name/path) -> file stem."""
+    name = os.path.basename(src.split("::", 1)[0])
+    return name.rsplit(".", 1)[0] if "." in name else name
+
+
+def infer_protease(src: str) -> str:
+    """Protease label of a read when no map is given: whatever follows the
+    last underscore of its peak-file stem
+    (``Peng2021_Herceptin_aLP.mzML::17`` -> ``aLP``). Runs whose names do
+    not end in the protease need :func:`load_protease_map` instead —
+    replicate runs named ``..._rep1``/``..._rep2`` would otherwise count as
+    two proteases."""
+    return _peak_stem(src).rsplit("_", 1)[-1]
+
+
+def load_protease_map(path: str) -> Dict[str, str]:
+    """Read a run -> protease table (CSV or TSV) into ``{file stem:
+    protease}``. With a header naming ``file`` and ``protease`` columns
+    (the data-package ``manifest.csv`` qualifies) those are used; otherwise
+    the first two columns are taken as file and protease."""
+    with open(path, newline="") as fh:
+        first = fh.readline()
+        delim = "\t" if "\t" in first else ","
+        fh.seek(0)
+        rows = [r for r in csv.reader(fh, delimiter=delim) if r]
+    if not rows:
+        raise ValueError(f"empty protease map: {path}")
+    head = [c.strip().lower() for c in rows[0]]
+    if "file" in head and "protease" in head:
+        fi, pi = head.index("file"), head.index("protease")
+        rows = rows[1:]
+    else:
+        fi, pi = 0, 1
+    out: Dict[str, str] = {}
+    for r in rows:
+        if len(r) > max(fi, pi) and r[fi].strip() and r[pi].strip():
+            out[_peak_stem(r[fi].strip())] = r[pi].strip()
+    if not out:
+        raise ValueError(f"no file/protease rows in protease map: {path}")
+    return out
+
+
+def cross_protease_support(
+    seqs: Sequence[np.ndarray], groups: Sequence[str], k: int = SUPPORT_KMER
+) -> np.ndarray:
+    """Per read, the fraction of its ``k``-mers (base residues) that also
+    occur in a read from a *different* protease.
+
+    A true stretch of sequence is reached again by other proteases through
+    different peptides with different fragmentation, whereas a decoding
+    error is unlikely to recur there, so this ranks reads by evidence the
+    model's own confidence cannot supply. Support from the *same* protease
+    is deliberately not counted: much of it is the same peptide decoded
+    again, which also confirms systematic miscalls. Reads shorter than
+    ``k`` score 0.
+    """
+    out = np.zeros(len(seqs), dtype=np.float64)
+    gid = {g: i for i, g in enumerate(sorted(set(groups)))}
+    if len(gid) < 2:
+        return out
+    w = (np.int64(32) ** np.arange(k, dtype=np.int64))[::-1]
+    codes: List[Optional[np.ndarray]] = []
+    pairs = []
+    for bint, g in zip(seqs, groups):
+        if len(bint) < k:
+            codes.append(None)
+            continue
+        win = sliding_window_view(np.asarray(bint, dtype=np.int64), k)
+        c = win @ w
+        codes.append(c)
+        u = np.unique(c)
+        pairs.append(np.stack([u, np.full(len(u), gid[g], np.int64)], 1))
+    if not pairs:
+        return out
+    kg = np.unique(np.concatenate(pairs), axis=0)  # distinct (k-mer, group)
+    kmers, n_groups = np.unique(kg[:, 0], return_counts=True)
+    shared = kmers[n_groups >= 2]
+    for i, c in enumerate(codes):
+        if c is not None:
+            out[i] = float(np.isin(c, shared).mean())
+    return out
 
 
 def filter_by_closure(
@@ -1314,20 +1413,31 @@ def build_assembly(
     trust_tau: float = TRUST_TAU,
     trust_scaffold: str = "all",
     t_recruit_untrusted: Optional[float] = None,
+    scaffold_rank: str = "cross-protease",
+    protease_map: Optional[Mapping[str, str]] = None,
 ) -> Assembly:
     """Build consensus templates by template-guided iterative bootstrap.
 
-    See the module docstring for the algorithm. ``closure_ppm`` selects
-    the clean scaffold reads (``None`` disables and seeds the scaffold
-    from all reads, sorted by confidence); all reads are recruited
-    regardless. ``gapped`` switches the recruit phase to banded gapped
-    alignment (the scaffold stays ungapped), so reads with an indel vote
-    their mass-correct residues in-frame instead of frame-shifting.
-    ``mass_aware`` instead switches the recruit phase to the isobaric-aware
-    banded aligner (:func:`mass_align`): reads that tokenised a residue
-    differently from the template (Q vs GA, …) stay in-frame and abstain at
-    the ambiguous column rather than frame-shift or mis-vote it. It takes
-    precedence over ``gapped``. Returns an :class:`Assembly`.
+    See the module docstring for the algorithm. ``closure_ppm`` selects the
+    clean scaffold reads (``None`` disables and seeds the scaffold from all
+    reads); all reads are recruited regardless. The ``scaffold_topk`` reads
+    that found the scaffold are the best of those by ``scaffold_rank`` (it
+    picks them; they are still placed most-confident first):
+    ``"cross-protease"`` (default) ranks by :func:`cross_protease_support`,
+    ties broken by confidence, and ``"confidence"`` by mean top-token
+    probability alone (the behaviour before the ranking was introduced). A
+    read's protease is looked up in ``protease_map`` (peak-file stem ->
+    protease, see :func:`load_protease_map`) or, without one, taken from its
+    file name by :func:`infer_protease`. With a single protease there is
+    nothing to cross-check against and the ranking falls back to confidence.
+    ``gapped`` switches the recruit phase to banded gapped alignment (the
+    scaffold stays ungapped), so reads with an indel vote their mass-correct
+    residues in-frame instead of frame-shifting. ``mass_aware`` instead
+    switches the recruit phase to the isobaric-aware banded aligner
+    (:func:`mass_align`): reads that tokenised a residue differently from the
+    template (Q vs GA, …) stay in-frame and abstain at the ambiguous column
+    rather than frame-shift or mis-vote it. It takes precedence over
+    ``gapped``. Returns an :class:`Assembly`.
 
     **Read trust tiers.** A read is *untrusted* when its precursor charge
     exceeds ``trust_max_charge`` and/or its decoded length exceeds
@@ -1349,6 +1459,10 @@ def build_assembly(
     ``t_recruit_untrusted`` optionally raises the placement identity floor
     for untrusted reads.
     """
+    if scaffold_rank not in SCAFFOLD_RANKS:
+        raise ValueError(
+            f"scaffold_rank must be one of {SCAFFOLD_RANKS}: {scaffold_rank!r}"
+        )
     vocab = meta["vocab"]
     token_masses = np.asarray(meta["token_masses"], dtype=np.float64)
     order = str(meta.get("decoding_order", "C_to_N"))
@@ -1418,6 +1532,50 @@ def build_assembly(
         trust_mode,
     )
 
+    # -- scaffold ranking: cross-protease support, then confidence ---------
+    rank: Dict[str, Tuple[float, float]] = {e[0]: (0.0, e[4]) for e in encoded}
+    if scaffold_rank == "cross-protease":
+        if protease_map is not None:
+            missing = sorted(
+                {_peak_stem(e[0]) for e in encoded} - set(protease_map)
+            )
+            if missing:
+                raise ValueError(
+                    "protease map has no entry for: " + ", ".join(missing[:5])
+                )
+            groups = [protease_map[_peak_stem(e[0])] for e in encoded]
+        else:
+            groups = [infer_protease(e[0]) for e in encoded]
+        n_groups = len(set(groups))
+        if n_groups < 2:
+            logger.info(
+                "Scaffold ranking: one protease (%s), nothing to cross-check"
+                " against; ranking by confidence",
+                groups[0],
+            )
+        else:
+            support = cross_protease_support([e[1] for e in encoded], groups)
+            rank = {e[0]: (float(s), e[4]) for e, s in zip(encoded, support)}
+            logger.info(
+                "Scaffold ranking: cross-protease %d-mer support over %d "
+                "proteases (%s%s)",
+                SUPPORT_KMER,
+                n_groups,
+                ", ".join(sorted(set(groups))[:12]),
+                ", ..." if n_groups > 12 else "",
+            )
+
+    def _best_first(e):
+        s, c = rank[e[0]]
+        return (-s, -c)
+
+    def _top(pool):
+        # The ranking decides WHICH reads found the scaffold; they are
+        # still laid down most-confident first, as before.
+        return sorted(
+            sorted(pool, key=_best_first)[:scaffold_topk], key=lambda e: -e[4]
+        )
+
     # -- scaffold: progressive consensus from the cleanest reads ----------
     scaffold_pool = [e for e in encoded if e[3]] or encoded
     if trust_scaffold in ("low-only", "low-seed"):
@@ -1427,17 +1585,11 @@ def build_assembly(
         untrusted_pool = [e for e in scaffold_pool if e[5]]
         # Rank each tier separately so the untrusted reads cannot crowd the
         # trusted ones out of the top-K.
-        scaffold_pool = sorted(trusted_pool, key=lambda e: -e[4])[
-            :scaffold_topk
-        ]
+        scaffold_pool = _top(trusted_pool)
         if trust_scaffold == "low-seed":
-            scaffold_pool += sorted(untrusted_pool, key=lambda e: -e[4])[
-                :scaffold_topk
-            ]
+            scaffold_pool += _top(untrusted_pool)
     else:
-        scaffold_pool = sorted(scaffold_pool, key=lambda e: -e[4])[
-            :scaffold_topk
-        ]
+        scaffold_pool = _top(scaffold_pool)
         if trust_scaffold == "low-first":
             # Conventional reads lay the templates down first, so the young
             # template a subsequent read is matched against is built from

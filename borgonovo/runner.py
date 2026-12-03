@@ -23,6 +23,7 @@ from .assembly import (
     build_batch_priors,
     load_assembly,
     load_profiles,
+    load_protease_map,
     save_assembly,
 )
 from .decode import (
@@ -267,6 +268,8 @@ class BorgonovoRunner(ModelRunner):
         trust_max_charge: Optional[int] = None,
         trust_scaffold: str = "all",
         min_depth_abs: float = 0.0,
+        scaffold_rank: str = "cross-protease",
+        protease_map: Optional[str] = None,
     ) -> None:
         """Build consensus templates from first-pass profiles and serialise
         the assembly. Optionally write the per-template consensus contigs
@@ -276,7 +279,9 @@ class BorgonovoRunner(ModelRunner):
         The ``trust_*`` arguments mirror the ``borgonovo assemble`` flags:
         they mark long (and/or highly charged) reads as the untrusted tier
         and, via ``trust_scaffold``, keep them from founding/extending
-        templates while still letting them recruit and vote."""
+        templates while still letting them recruit and vote.
+        ``scaffold_rank``/``protease_map`` (a CSV/TSV path) mirror
+        ``--scaffold-rank``/``--protease-map``."""
         paths = list(profile_paths)
         reads, meta = load_profiles(paths, max_charge=max_charge)
         logger.info(
@@ -294,6 +299,10 @@ class BorgonovoRunner(ModelRunner):
             trust_length_pct=trust_length_pct,
             trust_max_charge=trust_max_charge,
             trust_scaffold=trust_scaffold,
+            scaffold_rank=scaffold_rank,
+            protease_map=(
+                load_protease_map(protease_map) if protease_map else None
+            ),
         )
         save_assembly(assembly, consensus_path)
         logger.info(

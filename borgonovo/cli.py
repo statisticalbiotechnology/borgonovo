@@ -434,6 +434,29 @@ def profile(
     help="Placement identity floor for untrusted reads (default: same).",
 )
 @click.option(
+    "--scaffold-rank",
+    type=click.Choice(["cross-protease", "confidence"]),
+    default="cross-protease",
+    show_default=True,
+    help=(
+        "How the mass-closure survivors are ranked for the scaffold: by "
+        "the fraction of a read's 6-mers also decoded from a different "
+        "protease (ties by confidence), or by model confidence alone. "
+        "Falls back to confidence when the input is a single protease."
+    ),
+)
+@click.option(
+    "--protease-map",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help=(
+        "CSV/TSV assigning each run to its protease (columns 'file' and "
+        "'protease', or the first two columns), for --scaffold-rank "
+        "cross-protease. Without it the protease is whatever follows the "
+        "last underscore of the peak file name (sample_trypsin.mzML)."
+    ),
+)
+@click.option(
     "--prune-weighted-depth/--prune-raw-depth",
     default=False,
     show_default=True,
@@ -469,6 +492,8 @@ def assemble(
     trust_tau: float,
     trust_scaffold: str,
     trust_recruit_thresh: Optional[float],
+    scaffold_rank: str,
+    protease_map: Optional[str],
     prune_weighted_depth: bool,
     neutralize_precursor_mass: bool,
 ) -> None:
@@ -502,6 +527,7 @@ def assemble(
         assembly_sequences,
         build_assembly,
         load_profiles,
+        load_protease_map,
         save_assembly,
     )
 
@@ -535,6 +561,10 @@ def assemble(
         trust_tau=trust_tau,
         trust_scaffold=trust_scaffold,
         t_recruit_untrusted=trust_recruit_thresh,
+        scaffold_rank=scaffold_rank,
+        protease_map=(
+            load_protease_map(protease_map) if protease_map else None
+        ),
     )
     save_assembly(assembly, str(consensus_path))
     logger.info(
