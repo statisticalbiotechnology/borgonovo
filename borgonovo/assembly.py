@@ -574,25 +574,24 @@ def cross_protease_support(
     if len(gid) < 2:
         return out
     w = (np.int64(32) ** np.arange(k, dtype=np.int64))[::-1]
-    codes: List[Optional[np.ndarray]] = []
-    pairs = []
-    for bint, g in zip(seqs, groups):
+    codes, owner, group = [], [], []
+    for i, (bint, g) in enumerate(zip(seqs, groups)):
         if len(bint) < k:
-            codes.append(None)
             continue
-        win = sliding_window_view(np.asarray(bint, dtype=np.int64), k)
-        c = win @ w
+        c = sliding_window_view(np.asarray(bint, dtype=np.int64), k) @ w
         codes.append(c)
-        u = np.unique(c)
-        pairs.append(np.stack([u, np.full(len(u), gid[g], np.int64)], 1))
-    if not pairs:
+        owner.append(np.full(len(c), i, dtype=np.int64))
+        group.append(np.full(len(c), gid[g], dtype=np.int64))
+    if not codes:
         return out
-    kg = np.unique(np.concatenate(pairs), axis=0)  # distinct (k-mer, group)
-    kmers, n_groups = np.unique(kg[:, 0], return_counts=True)
-    shared = kmers[n_groups >= 2]
-    for i, c in enumerate(codes):
-        if c is not None:
-            out[i] = float(np.isin(c, shared).mean())
+    code, owner = np.concatenate(codes), np.concatenate(owner)
+    # A k-mer is shared when it occurs under at least two proteases.
+    pairs = np.unique(code * len(gid) + np.concatenate(group))
+    kmers, n_groups = np.unique(pairs // len(gid), return_counts=True)
+    shared = np.isin(code, kmers[n_groups >= 2])
+    n = np.bincount(owner, minlength=len(seqs))
+    hit = np.bincount(owner, weights=shared, minlength=len(seqs))
+    np.divide(hit, n, out=out, where=n > 0)
     return out
 
 
