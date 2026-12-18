@@ -100,6 +100,7 @@ figures   reproduce/figures/depth_accuracy.pdf     reproduce/scripts/depth_accur
 tables    tab:accuracy (b) + uncovered-tail stat  reproduce/scripts/regen_figures_and_table.py
 tables    tab:accuracy (a)                      reproduce/scripts/assembly_table.py
 tables    redecode table in fig:depth           reproduce/scripts/redecode_table.py
+tables    tab:repeats                           reproduce/scripts/repeat_dial.py
 tables    <out>/si_sequences.tex (SI listings)  reproduce/scripts/sequence_listing.py
 paper     paper/borgonovo.pdf                   pdflatex/bibtex
 
@@ -225,6 +226,12 @@ stage_tables () {
     python "$REPO/reproduce/scripts/assembly_table.py" "${consensi[@]}" \
         --refs "$REFS/Herceptin.fasta" \
         2>&1 | tee "$LOGS/tab_assembly.log"
+
+    echo "-- tab:repeats (repetition as a precision dial; rebuilds assemblies)"
+    python "$REPO/reproduce/scripts/repeat_dial.py" \
+        --tras-profiles "$TRAS_PROFILES" --panel-profiles "$PANEL_PROFILES" \
+        --manifest "$MANIFEST" --refs "$REFS" \
+        2>&1 | grep -v 'INFO\|WARNING' | tee "$LOGS/tab_repeats.log"
 
     echo "-- SI: full reference-vs-reconstruction sequence listings"
     python "$REPO/reproduce/scripts/sequence_listing.py" \
