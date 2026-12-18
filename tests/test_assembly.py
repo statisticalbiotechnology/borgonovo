@@ -14,6 +14,7 @@ from borgonovo.assembly import (
     infer_protease,
     load_assembly,
     load_protease_map,
+    peptide_repeats,
     save_assembly,
 )
 
@@ -683,3 +684,39 @@ def test_scaffold_rank_rejects_incomplete_map_and_bad_rank():
         _scaffold_choice("cross-protease", {"s_tryp": "tryp"})
     with pytest.raises(ValueError, match="scaffold_rank"):
         _scaffold_choice("support")
+
+
+# ---- scaffold from repeatedly decoded peptides ------------------------------
+
+
+def test_peptide_repeats_counts_within_a_protease():
+    reps = peptide_repeats(
+        [b"AC", b"AC", b"AC", b"DE", b"AC"],
+        ["tryp", "tryp", "chymo", "tryp", "tryp"],
+    )
+    assert reps.tolist() == [3, 3, 1, 1, 3]
+
+
+def _repeat_reads():
+    """A confident peptide decoded once, and a truth peptide decoded three
+    times with lower confidence."""
+    junk = "MLKHGFEDCAMK"
+    return [_make_read(junk, conf=0.99, src="s_tryp.mzML::0")] + [
+        _make_read(TRUTH[0:12], conf=0.80, src=f"s_tryp.mzML::{i}")
+        for i in (1, 2, 3)
+    ]
+
+
+def test_scaffold_min_repeats_keeps_only_repeated_peptides():
+    kw = dict(min_template_reads=1, iters=0, scaffold_rank="confidence")
+    both = build_assembly(_repeat_reads(), _meta(), **kw)
+    assert both.n_templates == 2
+    rep = build_assembly(
+        _repeat_reads(), _meta(), scaffold_min_repeats=2, **kw
+    )
+    assert [s for s, _ in assembly_sequences(rep)] == [TRUTH[0:12]]
+    # nothing is seen five times: warn and fall back, do not return empty
+    none = build_assembly(
+        _repeat_reads(), _meta(), scaffold_min_repeats=5, **kw
+    )
+    assert none.n_templates == 2

@@ -458,6 +458,17 @@ def profile(
     ),
 )
 @click.option(
+    "--scaffold-min-repeats",
+    type=click.IntRange(min=1),
+    default=1,
+    show_default=True,
+    help=(
+        "Build the scaffold only from peptides that at least this many "
+        "reads of one protease decoded identically. Raises identity and "
+        "lowers coverage; with --closure-ppm 0 repetition alone selects."
+    ),
+)
+@click.option(
     "--prune-weighted-depth/--prune-raw-depth",
     default=False,
     show_default=True,
@@ -495,6 +506,7 @@ def assemble(
     trust_recruit_thresh: Optional[float],
     scaffold_rank: str,
     protease_map: Optional[str],
+    scaffold_min_repeats: int,
     prune_weighted_depth: bool,
     neutralize_precursor_mass: bool,
 ) -> None:
@@ -549,6 +561,7 @@ def assemble(
         trust_scaffold=trust_scaffold,
         t_recruit_untrusted=trust_recruit_thresh,
         scaffold_rank=scaffold_rank,
+        scaffold_min_repeats=scaffold_min_repeats,
     )
     logger.info("Assembly done in %.1f s", time.time() - start_time)
 

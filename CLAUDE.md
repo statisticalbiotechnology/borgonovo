@@ -58,6 +58,14 @@ the hypervariable CDRs. No target reference sequence is used.
    worse on the panel). Nine-protease trastuzumab: F1 0.938 → 0.964;
    cost: sequence only one protease reaches (F11 N126 after PNGase F)
    can drop out of the scaffold.
+   `--scaffold-min-repeats N` (off by default) is a precision dial: scaffold
+   only from peptides that N reads of one protease decoded identically (a
+   peptide seen once is exactly right 2-4% of the time, seen 2-3 times
+   26-55%, 10+ ~90%). With `--closure-ppm 0`, panel means go 82% / 0.876
+   fixed (default) -> 79% / 0.910 (N=2) -> 69% / 0.957 (N=3). Tried and
+   dropped: letting repeated peptides *found* templates ahead of the closure
+   survivors (no identity gain, panel fair identity -0.006 to -0.026), and
+   collapsing or down-weighting repeated peptides (worse everywhere).
 
 3. **Second-pass decoding** — two readouts:
    - `assembly_sequences` → the per-template consensus contigs, emitted
@@ -79,7 +87,7 @@ driven by a pluggable **backend** (default casanovo).
 | `borgonovo/assembly.py` | template store, `build_assembly`, and `assemble_profiles` (profiles in → consensus `.npz` + bestpath FASTA; all of `borgonovo assemble`). Re-exports everything in the three modules below, so `from borgonovo.assembly import …` still works for every former name. |
 | `borgonovo/alignment.py` | aligners (`best_align`, `mass_align`, `gapped_align` alias, the numba-jitted `_mass_align_fill`) + the `mass_block_accuracy` scorer. |
 | `borgonovo/profiles.py` | `Read`, `Assembly`, `load_profiles`, `save_assembly`/`load_assembly`, `assembly_sequences`, `write_contigs_fasta`, `build_batch_priors`. |
-| `borgonovo/scaffold.py` | scaffold read selection: `filter_by_closure`, `cross_protease_support`, `infer_protease`, `load_protease_map`. |
+| `borgonovo/scaffold.py` | scaffold read selection: `filter_by_closure`, `cross_protease_support`, `peptide_repeats`, `infer_protease`, `load_protease_map`. |
 | `borgonovo/decode.py` | `decode_profiles` / `decode_with_priors` — free functions over a casanovo `Spec2Pep` model (public attributes only). |
 | `borgonovo/runner.py` | `BorgonovoRunner(casanovo ModelRunner)` — `profile` / `assemble` (staticmethod, backend-free) / `redecode`; `from_cli` is the casanovo backend entry point. |
 | `borgonovo/backends.py` | backend registry + `resolve_backend` (`--backend` name or `module:Class`). |

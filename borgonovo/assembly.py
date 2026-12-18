@@ -80,6 +80,7 @@ from .scaffold import (
     filter_by_closure,
     infer_protease,
     load_protease_map,
+    peptide_repeats,
 )
 
 logger = logging.getLogger("borgonovo")
@@ -487,6 +488,7 @@ def build_assembly(
     t_recruit_untrusted: Optional[float] = None,
     scaffold_rank: str = "cross-protease",
     protease_map: Optional[Mapping[str, str]] = None,
+    scaffold_min_repeats: int = 1,
 ) -> Assembly:
     """Build consensus templates by template-guided iterative bootstrap.
 
@@ -510,6 +512,14 @@ def build_assembly(
     template (Q vs GA, …) stay in-frame and abstain at the ambiguous column
     rather than frame-shift or mis-vote it. It takes precedence over
     ``gapped``. Returns an :class:`Assembly`.
+
+    **Repeated peptides.** A peptide that several reads of one protease
+    decode identically is far more often right than one decoded once
+    (:func:`peptide_repeats`). ``scaffold_min_repeats=N`` admits to the
+    scaffold only reads of peptides seen at least ``N`` times: a precision
+    dial, since each step up buys identity and costs the coverage of
+    regions that only yield rare peptides (combine with ``closure_ppm=None``
+    to select on repetition alone). Off (1) by default.
 
     **Read trust tiers.** A read is *untrusted* when its precursor charge
     exceeds ``trust_max_charge`` and/or its decoded length exceeds
@@ -571,6 +581,7 @@ def build_assembly(
         )
 
     encoded: List[Tuple[str, np.ndarray, np.ndarray, bool, float, bool]] = []
+    peptide: Dict[str, bytes] = {}  # src -> decoded token sequence
     for r in reads:
         enc = store.encode_read(r)
         if enc is None:
@@ -589,6 +600,7 @@ def build_assembly(
         encoded.append(
             (r.src, bint, prows, r.src in clean_src, conf, untrusted)
         )
+        peptide[r.src] = r.profile.argmax(axis=1).tobytes()
     if not encoded:
         return empty
     n_untrusted = sum(1 for e in encoded if e[5])
@@ -606,7 +618,9 @@ def build_assembly(
 
     # -- scaffold ranking: cross-protease support, then confidence ---------
     rank: Dict[str, Tuple[float, float]] = {e[0]: (0.0, e[4]) for e in encoded}
-    if scaffold_rank == "cross-protease":
+    use_repeats = scaffold_min_repeats > 1
+    groups: List[str] = []
+    if scaffold_rank == "cross-protease" or use_repeats:
         if protease_map is not None:
             missing = sorted(
                 {_peak_stem(e[0]) for e in encoded} - set(protease_map)
@@ -618,6 +632,7 @@ def build_assembly(
             groups = [protease_map[_peak_stem(e[0])] for e in encoded]
         else:
             groups = [infer_protease(e[0]) for e in encoded]
+    if scaffold_rank == "cross-protease":
         n_groups = len(set(groups))
         if n_groups < 2:
             logger.info(
@@ -650,6 +665,28 @@ def build_assembly(
 
     # -- scaffold: progressive consensus from the cleanest reads ----------
     scaffold_pool = [e for e in encoded if e[3]] or encoded
+    repeats: Dict[str, int] = {}
+    if use_repeats:
+        counts = peptide_repeats([peptide[e[0]] for e in encoded], groups)
+        repeats = {e[0]: int(n) for e, n in zip(encoded, counts)}
+    if scaffold_min_repeats > 1:
+        repeated = [
+            e for e in scaffold_pool if repeats[e[0]] >= scaffold_min_repeats
+        ]
+        logger.info(
+            "Scaffold restricted to peptides seen >= %d times: %d of %d "
+            "candidate reads",
+            scaffold_min_repeats,
+            len(repeated),
+            len(scaffold_pool),
+        )
+        if repeated:
+            scaffold_pool = repeated
+        else:
+            logger.warning(
+                "No peptide is seen %d times; scaffold not restricted",
+                scaffold_min_repeats,
+            )
     if trust_scaffold in ("low-only", "low-seed"):
         trusted_pool = [e for e in scaffold_pool if not e[5]]
         if not trusted_pool:  # nothing trusted: fall back to everything

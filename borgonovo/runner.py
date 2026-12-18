@@ -266,6 +266,7 @@ class BorgonovoRunner(ModelRunner):
         min_depth_abs: float = 0.0,
         scaffold_rank: str = "cross-protease",
         protease_map: Optional[str] = None,
+        scaffold_min_repeats: int = 1,
     ) -> None:
         """Build consensus templates from first-pass profiles and serialise
         the assembly. Optionally write the per-template consensus contigs
@@ -294,6 +295,7 @@ class BorgonovoRunner(ModelRunner):
             trust_max_charge=trust_max_charge,
             trust_scaffold=trust_scaffold,
             scaffold_rank=scaffold_rank,
+            scaffold_min_repeats=scaffold_min_repeats,
         )
 
     # -- stage 3: second-pass prior-biased re-decoding ----------------------
